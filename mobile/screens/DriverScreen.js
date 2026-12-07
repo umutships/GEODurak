@@ -2,19 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, Alert, Platform, SafeAreaView, ScrollView, StatusBar, Modal, ActivityIndicator } from 'react-native';
 import * as Location from 'expo-location';
 import { io } from 'socket.io-client';
-import MapView, { Marker, Polygon } from 'react-native-maps';
+import MapView, { Marker } from 'react-native-maps';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import API_URL from '../config';
-
-const TEST_UUID = '22222222-2222-2222-2222-222222222222'; // The true mock driver ID for test
-const STATION_ID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
-
-const GEOFENCE = [
-  { latitude: 41.01, longitude: 28.97 },
-  { latitude: 41.01, longitude: 28.98 },
-  { latitude: 41.02, longitude: 28.98 },
-  { latitude: 41.02, longitude: 28.97 },
-];
 
 const STATUS_COLORS = { available: '#4CAF50', busy: '#F44336', offline: '#9E9E9E' };
 const STATUS_LABELS = { available: 'Müsait', busy: 'Meşgul', offline: 'Çevrimdışı' };
@@ -43,7 +33,7 @@ export default function DriverScreen({ onLogout, token, userId }) {
       .then(data => setStations(data))
       .catch(e => console.log('Hata', e));
 
-    const newSocket = io(API_URL);
+    const newSocket = io(API_URL, { auth: { token } });
     setSocket(newSocket);
 
     newSocket.on('connect', () => {
@@ -250,7 +240,6 @@ export default function DriverScreen({ onLogout, token, userId }) {
         onRegionChangeComplete={setMapRegion}
         showsUserLocation
       >
-        <Polygon coordinates={GEOFENCE} fillColor="rgba(76,175,80,0.15)" strokeColor="#4CAF50" strokeWidth={2} />
         {visibleStations.map(s => (
           <Marker key={`st-${s.id}`} coordinate={{ latitude: s.latitude, longitude: s.longitude }} pinColor="blue" title={s.name} description="Taksi Durağı" />
         ))}

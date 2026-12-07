@@ -1,10 +1,26 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, UnauthorizedException, BadRequestException, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { User, UserRole } from './user.entity';
 import { DriversService } from '../drivers/drivers.service';
+
+const PUBLIC_DEMO_PHONES = new Set(['05001234567', '05009876543']);
+
+export interface DriverRegistrationInput {
+  phone: string;
+  password: string;
+  name: string;
+  licensePlate: string;
+  stationId: string;
+}
+
+export interface PassengerRegistrationInput {
+  phone: string;
+  password: string;
+  name: string;
+}
 
 @Injectable()
 export class AuthService {
@@ -16,6 +32,7 @@ export class AuthService {
   ) {}
 
   async validateUser(phone: string, pass: string): Promise<any> {
+    if (process.env.NODE_ENV === 'production' && PUBLIC_DEMO_PHONES.has(phone)) return null;
     const user = await this.usersRepository.findOne({ where: { phone } });
     if (user && await bcrypt.compare(pass, user.passwordHash)) {
       const { passwordHash, refreshToken, ...result } = user;
@@ -24,7 +41,17 @@ export class AuthService {
     return null;
   }
 
-  async register(data: any) {
+  async register(data: DriverRegistrationInput) {
+    if (typeof data?.phone !== 'string' || !/^\+?[0-9]{8,15}$/.test(data.phone) ||
+        typeof data?.password !== 'string' || data.password.length < 10 ||
+        typeof data?.name !== 'string' || !data.name.trim() ||
+        typeof data?.licensePlate !== 'string' || !data.licensePlate.trim() ||
+        typeof data?.stationId !== 'string') {
+      throw new BadRequestException('Geçerli telefon, en az 10 karakterli şifre, ad, plaka ve durak gereklidir.');
+    }
+    if (process.env.NODE_ENV === 'production' && PUBLIC_DEMO_PHONES.has(data.phone)) {
+      throw new BadRequestException('This account is reserved for the local demo environment.');
+    }
     const existing = await this.usersRepository.findOne({ where: { phone: data.phone } });
     if (existing) {
       throw new UnauthorizedException('Bu telefon numarası zaten kayıtlı.');
@@ -53,10 +80,35 @@ export class AuthService {
     return this.login(user);
   }
 
+  async registerPassenger(data: PassengerRegistrationInput) {
+    if (typeof data?.phone !== 'string' || !/^\+?[0-9]{8,15}$/.test(data.phone) ||
+        typeof data?.password !== 'string' || data.password.length < 10 ||
+        typeof data?.name !== 'string' || !data.name.trim()) {
+      throw new BadRequestException('Geçerli telefon, en az 10 karakterli şifre ve ad gereklidir.');
+    }
+    if (process.env.NODE_ENV === 'production' && PUBLIC_DEMO_PHONES.has(data.phone)) {
+      throw new BadRequestException('This account is reserved for the local demo environment.');
+    }
+    const existing = await this.usersRepository.findOne({ where: { phone: data.phone } });
+    if (existing) {
+      throw new UnauthorizedException('Bu telefon numarası zaten kayıtlı.');
+    }
+
+    const user = this.usersRepository.create({
+      phone: data.phone,
+      passwordHash: await bcrypt.hash(data.password, 10),
+      role: UserRole.PASSENGER,
+      name: data.name.trim(),
+    });
+    await this.usersRepository.save(user);
+    return this.login(user);
+  }
+
   async login(user: any) {
-    const payload = { phone: user.phone, sub: user.id, role: user.role };
-    const accessToken = this.jwtService.sign(payload, { expiresIn: '15m' });
-    const refreshToken = this.jwtService.sign(payload, { expiresIn: '7d' });
+    const payload = { phone: user.phone, sub: user.id, role: user.role, tokenUse: 'access' };
+    const issuer = `geodurak:${process.env.DB_NAME}`;
+    const accessToken = this.jwtService.sign(payload, { expiresIn: '15m', issuer });
+    const refreshToken = this.jwtService.sign({ ...payload, tokenUse: 'refresh' }, { expiresIn: '7d', issuer });
 
     // Store refresh token in db
     await this.usersRepository.update(user.id, { refreshToken });
@@ -79,20 +131,40 @@ export class AuthService {
 
   async refresh(refreshToken: string) {
     try {
-      const payload = this.jwtService.verify(refreshToken);
+      const payload = this.jwtService.verify(refreshToken, { issuer: `geodurak:${process.env.DB_NAME}` });
+      if (payload.tokenUse !== 'refresh') throw new UnauthorizedException('Invalid refresh token');
       const user = await this.usersRepository.findOne({ where: { id: payload.sub } });
       
       if (!user || user.refreshToken !== refreshToken) {
         throw new UnauthorizedException('Invalid refresh token');
       }
 
-      // Generate new access token
-      const newPayload = { phone: user.phone, sub: user.id, role: user.role };
-      const accessToken = this.jwtService.sign(newPayload, { expiresIn: '15m' });
-      
-      return { accessToken, role: user.role };
+      // Rotate both tokens so a refresh token can only be used once.
+      const newPayload = { phone: user.phone, sub: user.id, role: user.role, tokenUse: 'access' };
+      const issuer = `geodurak:${process.env.DB_NAME}`;
+      const accessToken = this.jwtService.sign(newPayload, { expiresIn: '15m', issuer });
+      const rotatedRefreshToken = this.jwtService.sign({ ...newPayload, tokenUse: 'refresh' }, { expiresIn: '7d', issuer });
+      const rotation = await this.usersRepository.update(
+        { id: user.id, refreshToken },
+        { refreshToken: rotatedRefreshToken },
+      );
+      if (!rotation.affected) throw new UnauthorizedException('Invalid refresh token');
+      return { accessToken, refreshToken: rotatedRefreshToken, role: user.role, userId: user.id };
     } catch (e) {
       throw new UnauthorizedException('Invalid refresh token');
     }
+  }
+
+  async logout(userId: string): Promise<void> {
+    await this.usersRepository.update(userId, { refreshToken: null });
+  }
+
+  async getProfile(userId: string): Promise<Pick<User, 'id' | 'phone' | 'role' | 'name'>> {
+    const user = await this.usersRepository.findOne({
+      where: { id: userId },
+      select: ['id', 'phone', 'role', 'name'],
+    });
+    if (!user) throw new NotFoundException('User not found.');
+    return { id: user.id, phone: user.phone, role: user.role, name: user.name };
   }
 }

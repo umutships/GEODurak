@@ -28,7 +28,8 @@ export default function App() {
         if (res.ok) {
           const data = await res.json();
           await AsyncStorage.setItem('accessToken', data.accessToken);
-          setUser({ role: data.role, accessToken: data.accessToken, userId: data.userId });
+          await AsyncStorage.setItem('refreshToken', data.refreshToken);
+          setUser({ role: data.role, accessToken: data.accessToken, refreshToken: data.refreshToken, userId: data.userId });
         } else {
           await AsyncStorage.multiRemove(['accessToken', 'refreshToken']);
         }
@@ -43,7 +44,7 @@ export default function App() {
   const handleLogin = async (data) => {
     await AsyncStorage.setItem('accessToken', data.accessToken);
     await AsyncStorage.setItem('refreshToken', data.refreshToken);
-    setUser({ role: data.role, accessToken: data.accessToken, userId: data.userId });
+    setUser({ role: data.role, accessToken: data.accessToken, refreshToken: data.refreshToken, userId: data.userId });
   };
 
   const handleLogout = async () => {

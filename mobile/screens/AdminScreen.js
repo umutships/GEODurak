@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, Alert, Platform, SafeAreaView, ScrollView, StatusBar, TextInput, Modal, ActivityIndicator } from 'react-native';
 import { io } from 'socket.io-client';
 import MapView, { Marker, Polygon } from 'react-native-maps';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const API_URL = 'http://192.168.1.10:3000';
 const STATION_ID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
@@ -28,7 +27,7 @@ export default function AdminScreen({ onLogout, token }) {
   const [tripForm, setTripForm] = useState({ customerName: '', customerPhone: '', destination: '' });
 
   useEffect(() => {
-    const s = io(API_URL);
+    const s = io(API_URL, { auth: { token } });
     setSocket(s);
     
     s.on('connect', () => setConnected(true));

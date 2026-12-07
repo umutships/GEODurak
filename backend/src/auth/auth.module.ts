@@ -7,19 +7,25 @@ import { AuthController } from './auth.controller';
 import { User } from './user.entity';
 import { JwtStrategy } from './jwt.strategy';
 import { DriversModule } from '../drivers/drivers.module';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { PassengerGuard } from './passenger.guard';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([User]),
     PassportModule,
-    JwtModule.register({
-      secret: 'super-secret-geodurak-key',
-      signOptions: { expiresIn: '15m' },
+    JwtModule.registerAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        secret: config.getOrThrow<string>('JWT_SECRET'),
+        signOptions: { expiresIn: '15m', issuer: `geodurak:${config.getOrThrow<string>('DB_NAME')}` },
+      }),
     }),
     DriversModule,
   ],
-  providers: [AuthService, JwtStrategy],
+  providers: [AuthService, JwtStrategy, PassengerGuard],
   controllers: [AuthController],
-  exports: [AuthService],
+  exports: [AuthService, JwtModule, PassengerGuard],
 })
 export class AuthModule {}

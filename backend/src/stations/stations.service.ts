@@ -14,6 +14,32 @@ export class StationsService {
     return this.stationsRepo.find();
   }
 
+  /** Stations whose configured service area covers the pickup, ordered by
+   * live availability first, then center distance and stable station id. */
+  async findServingPickup(latitude: number, longitude: number): Promise<Station[]> {
+    return this.stationsRepo.query(`
+      SELECT s.*
+      FROM stations s
+      WHERE ST_Covers(s.geofence, ST_SetSRID(ST_MakePoint($1, $2), 4326))
+         OR ST_DWithin(
+              ST_SetSRID(ST_MakePoint(s."centerLng", s."centerLat"), 4326)::geography,
+              ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,
+              s."radiusMeters"
+            )
+      ORDER BY
+        EXISTS (
+          SELECT 1 FROM drivers d
+          WHERE d."stationId" = s.id AND d.status = 'available'
+            AND d."isInsideGeofence" = true
+        ) DESC,
+        ST_Distance(
+          ST_SetSRID(ST_MakePoint(s."centerLng", s."centerLat"), 4326)::geography,
+          ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
+        ) ASC,
+        s.id ASC
+    `, [longitude, latitude]);
+  }
+
   async findOne(id: string): Promise<Station | null> {
     return this.stationsRepo.findOne({ where: { id } });
   }

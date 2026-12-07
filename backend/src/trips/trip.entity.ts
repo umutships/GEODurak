@@ -1,4 +1,4 @@
-import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 
 export enum TripStatus {
   PENDING = 'pending',
@@ -9,15 +9,37 @@ export enum TripStatus {
 }
 
 @Entity('trips')
+@Index('IDX_trips_passengerId', ['passengerId'])
 export class Trip {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
   @Column({ type: 'uuid', nullable: true })
-  driverId: string;
+  driverId: string | null;
 
   @Column({ type: 'uuid' })
   stationId: string;
+
+  @Column({ type: 'uuid', nullable: true })
+  passengerId: string | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  pickupLatitude: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  pickupLongitude: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  destinationLatitude: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  destinationLongitude: number | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  pickupAddress: string | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  destinationAddress: string | null;
 
   @Column({ type: 'varchar', length: 255, nullable: true })
   customerName: string;
@@ -32,7 +54,7 @@ export class Trip {
   status: TripStatus;
 
   @Column({ type: 'timestamp', nullable: true })
-  assignedAt: Date;
+  assignedAt: Date | null;
 
   @Column({ type: 'timestamp', nullable: true })
   acceptedAt: Date;

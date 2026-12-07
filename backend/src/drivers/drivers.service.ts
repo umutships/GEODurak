@@ -28,6 +28,10 @@ export class DriversService {
   }
 
   async updateLocation(driverId: string, latitude: number, longitude: number, stationId?: string): Promise<Driver | null> {
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+        !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      throw new Error('Invalid latitude or longitude');
+    }
     const point = {
       type: 'Point',
       coordinates: [longitude, latitude], // GeoJSON uses longitude first
@@ -36,14 +40,15 @@ export class DriversService {
     const driverInfo = await this.driversRepository.findOne({ where: { id: driverId } });
     if (!driverInfo) return null;
 
-    const currentStationId = stationId || driverInfo.stationId;
+    // A driver may update their position but cannot move their account to another station.
+    const currentStationId = driverInfo.stationId;
 
     if (currentStationId) {
       await this.driversRepository.query(
         `UPDATE drivers SET 
           location = ST_SetSRID(ST_GeomFromGeoJSON($1), 4326),
           "isInsideGeofence" = (
-            SELECT ST_Contains(s.geofence, ST_SetSRID(ST_GeomFromGeoJSON($1), 4326))
+            SELECT ST_Covers(s.geofence, ST_SetSRID(ST_GeomFromGeoJSON($1), 4326))
             FROM stations s WHERE s.id = $2
           ),
           "stationId" = $2
@@ -101,7 +106,7 @@ export class DriversService {
   async getAllWithCoordinates(): Promise<any[]> {
     return this.driversRepository.query(`
       SELECT 
-        id, name, "licensePlate", phone, status, 
+        id, name, "licensePlate", status,
         "isInsideGeofence", "joinedQueueAt", "stationId",
         ST_X(location::geometry) as longitude,
         ST_Y(location::geometry) as latitude

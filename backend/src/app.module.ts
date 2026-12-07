@@ -10,13 +10,17 @@ import { TripsModule } from './trips/trips.module';
 import { GeofenceModule } from './geofence/geofence.module';
 import { AdminModule } from './admin/admin.module';
 import { AuthModule } from './auth/auth.module';
+import { PassengerTripsModule } from './trips/passenger-trips.module';
 import { RedisModule } from './redis/redis.module';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { validateEnvironment } from './config/environment';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      envFilePath: process.env.ENV_FILE ?? '.env',
+      validate: validateEnvironment,
     }),
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
@@ -24,11 +28,11 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
         type: 'postgres',
         host: configService.get<string>('DB_HOST', 'localhost'),
         port: configService.get<number>('DB_PORT', 5432),
-        username: configService.get<string>('DB_USER', 'umut'),
-        password: configService.get<string>('DB_PASS', 'durak123'),
-        database: configService.get<string>('DB_NAME', 'geodurak_db'),
+        username: configService.getOrThrow<string>('DB_USER'),
+        password: configService.getOrThrow<string>('DB_PASS'),
+        database: configService.getOrThrow<string>('DB_NAME'),
         entities: [__dirname + '/**/*.entity{.ts,.js}'],
-        synchronize: configService.get<boolean>('DB_SYNC', true),
+        synchronize: configService.get<string>('DB_SYNC', 'false') === 'true' && configService.get<string>('NODE_ENV') !== 'production',
       }),
       inject: [ConfigService],
     }),
@@ -41,6 +45,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
     QueueModule,
     AdminModule,
     AuthModule,
+    PassengerTripsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

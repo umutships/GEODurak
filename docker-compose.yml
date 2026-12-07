@@ -7,15 +7,16 @@ services:
         ports:
             - "5432:5432"
         environment:
-            POSTGRES_USER: umut
-            POSTGRES_PASSWORD: durak123
-            POSTGRES_DB: geodurak_db
+            POSTGRES_USER: ${POSTGRES_USER:-geodurak}
+            POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your environment}
+            POSTGRES_DB: ${POSTGRES_DB:-geodurak_db}
         volumes:
             - postgres_data:/var/lib/postgresql/data
 
     redis:
         image: redis:7-alpine
         container_name: geodurak_redis_container
+        command: ["redis-server", "--notify-keyspace-events", "Ex"]
         ports:
             - "6379:6379"
 

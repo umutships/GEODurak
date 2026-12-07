@@ -23,7 +23,7 @@ export class GPSLocationService implements ILocationService {
   async validateGeofence(driverId: string, stationId: string): Promise<boolean> {
     // Validate the driver's current PostgreSQL location against the station's geofence
     const result = await this.driversRepository.query(
-      `SELECT ST_Contains(s.geofence, d.location) as "isInside"
+      `SELECT ST_Covers(s.geofence, d.location) as "isInside"
        FROM drivers d, stations s 
        WHERE d.id = $1 AND s.id = $2`,
       [driverId, stationId]

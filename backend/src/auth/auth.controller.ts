@@ -1,13 +1,20 @@
 import { Controller, Post, Body, UnauthorizedException, Get, Request, UseGuards } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
+import { DriverRegistrationDto, LoginDto, PassengerRegistrationDto, RefreshTokenDto } from './dto/auth.dto';
+import {
+  DriverRegistrationDtoPipe,
+  LoginDtoPipe,
+  PassengerRegistrationDtoPipe,
+  RefreshTokenDtoPipe,
+} from './dto/auth-validation.pipe';
 
 @Controller('auth')
 export class AuthController {
   constructor(private authService: AuthService) {}
 
   @Post('login')
-  async login(@Body() body: any) {
+  async login(@Body(new LoginDtoPipe()) body: LoginDto) {
     const user = await this.authService.validateUser(body.phone, body.password);
     if (!user) {
       throw new UnauthorizedException('Geçersiz telefon veya şifre');
@@ -16,22 +23,30 @@ export class AuthController {
   }
 
   @Post('register')
-  async register(@Body() body: any) {
-    if (!body.phone || !body.password || !body.name || !body.licensePlate || !body.stationId) {
-      throw new UnauthorizedException('Lütfen tüm alanları doldurun');
-    }
+  async register(@Body(new DriverRegistrationDtoPipe()) body: DriverRegistrationDto) {
     return this.authService.register(body);
   }
 
+  @Post('register/passenger')
+  async registerPassenger(@Body(new PassengerRegistrationDtoPipe()) body: PassengerRegistrationDto) {
+    return this.authService.registerPassenger(body);
+  }
+
   @Post('refresh')
-  async refresh(@Body() body: any) {
-    if (!body.refreshToken) throw new UnauthorizedException('Refresh token missing');
+  async refresh(@Body(new RefreshTokenDtoPipe()) body: RefreshTokenDto) {
     return this.authService.refresh(body.refreshToken);
   }
 
   @UseGuards(JwtAuthGuard)
+  @Post('logout')
+  async logout(@Request() req: any) {
+    await this.authService.logout(req.user.userId);
+    return { success: true };
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Get('me')
-  getProfile(@Request() req: any) {
-    return req.user;
+  getProfile(@Request() req: { user: { userId: string } }) {
+    return this.authService.getProfile(req.user.userId);
   }
 }

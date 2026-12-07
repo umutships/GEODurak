@@ -12,17 +12,13 @@ export class QueueEvictionService implements OnModuleInit {
     private readonly queueGateway: QueueGateway,
   ) {
     // We need a separate connection for subscribing
-    this.subscriber = new Redis({ host: 'localhost', port: 6379 });
+    this.subscriber = this.redis.duplicate();
   }
 
   async onModuleInit() {
     try {
       // Enable keyspace events for expirations
-      await this.redis.config('SET', 'notify-keyspace-events', 'Ex');
-
-      this.subscriber.subscribe('__keyevent@0__:expired', (err) => {
-        if (err) this.logger.error('Failed to subscribe to Redis expired events', err);
-      });
+      await this.subscriber.subscribe('__keyevent@0__:expired');
 
       this.subscriber.on('message', (channel, message) => {
         if (channel === '__keyevent@0__:expired' && message.startsWith('heartbeat:')) {
