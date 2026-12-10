@@ -8,13 +8,23 @@ Proje yerel geliştirme ve portföy gösterimi amacıyla hazırlanmıştır. Ür
 
 ## Ekran görüntüleri
 
-| Yolcu: taksi çağır | Yolcu: sürücü bulundu | Sürücü paneli |
+| Yolcu: taksi çağır | Yolcu: sürücü aranıyor | Yolcu: sürücü bulundu |
 | --- | --- | --- |
-| ![Yolcu taksi çağırma](docs/screenshots/yolcu-taksi-cagir.png) | ![Sürücü bulundu](docs/screenshots/yolcu-surucu-bulundu.png) | ![Sürücü paneli](docs/screenshots/surucu-panel.png) |
+| ![Yolcu taksi çağırma](docs/screenshots/yolcu-taksi-cagir.png) | ![Sürücü aranıyor](docs/screenshots/yolcu-surucu-araniyor.png) | ![Sürücü bulundu](docs/screenshots/yolcu-surucu-bulundu.png) |
 
-| Yönetici: canlı harita | Yönetici: dashboard | Yolcu: koyu tema |
-| --- | --- | --- |
-| ![Canlı harita](docs/screenshots/admin-harita.png) | ![Dashboard](docs/screenshots/admin-dashboard.png) | ![Koyu tema](docs/screenshots/yolcu-koyu-tema.png) |
+| Yolcu: yolculuk sürüyor | Sürücü: yeni yolculuk teklifi |
+| --- | --- |
+| ![Yolculuk sürüyor](docs/screenshots/yolcu-yolculuk-suruyor.png) | ![Yeni yolculuk teklifi](docs/screenshots/surucu-yeni-yolculuk.png) |
+
+**Yönetici paneli**
+
+![Canlı harita](docs/screenshots/admin-harita.png)
+
+![Dashboard](docs/screenshots/admin-dashboard.png)
+
+![Yolculuk yönetimi](docs/screenshots/admin-yolculuklar.png)
+
+![Analitik](docs/screenshots/admin-analitik.png)
 
 ## Özellikler
 
