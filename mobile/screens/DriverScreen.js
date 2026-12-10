@@ -1,15 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, Alert, Platform, SafeAreaView, ScrollView, StatusBar, Modal, ActivityIndicator } from 'react-native';
+import { showAlert } from '../src/services/alert';
 import * as Location from 'expo-location';
-import { io } from 'socket.io-client';
+import { authFetch, createSocket } from '../src/services/session';
 import MapView, { Marker } from 'react-native-maps';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import API_URL from '../config';
+import { DEMO_MODE, DEMO_POS } from '../src/demo';
 
 const STATUS_COLORS = { available: '#4CAF50', busy: '#F44336', offline: '#9E9E9E' };
 const STATUS_LABELS = { available: 'Müsait', busy: 'Meşgul', offline: 'Çevrimdışı' };
 
-export default function DriverScreen({ onLogout, token, userId }) {
+
+export default function DriverScreen({ onLogout, userId }) {
   const [location, setLocation] = useState(null);
   const [isInside, setIsInside] = useState(false);
   const [queuePosition, setQueuePosition] = useState(null);
@@ -22,7 +24,9 @@ export default function DriverScreen({ onLogout, token, userId }) {
   const [tripModal, setTripModal] = useState(false);
   const [pendingTrip, setPendingTrip] = useState(null);
   const [notifications, setNotifications] = useState([]);
-  
+  const [demoOn, setDemoOn] = useState(false);
+  const demoRef = useRef(false);
+
   // Tabs: 'dashboard' | 'queue' | 'map' | 'notifications'
   const [activeTab, setActiveTab] = useState('dashboard');
   const [stations, setStations] = useState([]);
@@ -33,11 +37,15 @@ export default function DriverScreen({ onLogout, token, userId }) {
       .then(data => setStations(data))
       .catch(e => console.log('Hata', e));
 
-    const newSocket = io(API_URL, { auth: { token } });
+    const newSocket = createSocket();
     setSocket(newSocket);
 
     newSocket.on('connect', () => {
       console.log('Driver Connected');
+      // The server re-sends any open offer or trip after register.
+      setPendingTrip(null);
+      setActiveTrip(null);
+      setTripModal(false);
       newSocket.emit('register', { driverId: userId });
     });
 
@@ -62,6 +70,15 @@ export default function DriverScreen({ onLogout, token, userId }) {
       setDriverStatus(data.status);
     });
 
+    // Dispatch skips drivers without a live heartbeat (60 s TTL on the server).
+    const sendHeartbeat = () => authFetch('/driver/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ driverId: userId }),
+    }).catch(e => console.log('Heartbeat error', e));
+    sendHeartbeat();
+    const heartbeat = setInterval(sendHeartbeat, 20000);
+
     newSocket.on('tripAssigned', (trip) => {
       setPendingTrip(trip);
       setTripModal(true);
@@ -69,6 +86,11 @@ export default function DriverScreen({ onLogout, token, userId }) {
     });
 
     newSocket.on('tripAccepted', (trip) => {
+      setActiveTrip(trip);
+      setTripModal(false);
+    });
+
+    newSocket.on('tripStarted', (trip) => {
       setActiveTrip(trip);
       setTripModal(false);
     });
@@ -86,7 +108,7 @@ export default function DriverScreen({ onLogout, token, userId }) {
 
     newSocket.on('geofenceWarning', (data) => {
       if (data.type === 'warning') addNotification('⚠️ ' + data.message);
-      else { Alert.alert('Uyarı', data.message); addNotification('❌ ' + data.message); }
+      else { showAlert('Uyarı', data.message); addNotification('❌ ' + data.message); }
     });
 
     newSocket.on('leftQueue', () => {
@@ -95,7 +117,7 @@ export default function DriverScreen({ onLogout, token, userId }) {
     });
 
     newSocket.on('admin:kicked', (data) => {
-      Alert.alert('Çevrimedışı Yapıldı', data.message || 'Yönetici tarafından çevrimedışı yapıldınız.');
+      showAlert('Çevrimedışı Yapıldı', data.message || 'Yönetici tarafından çevrimedışı yapıldınız.');
       setDriverStatus('offline');
       setQueuePosition(null);
       addNotification('⛔ ' + (data.message || 'Çevrimedışı yapıldınız'));
@@ -106,12 +128,12 @@ export default function DriverScreen({ onLogout, token, userId }) {
       setTripModal(false);
       setPendingTrip(null);
       addNotification('❌ Yolculuk iptal edildi.');
-      Alert.alert('Yolculuk İptal', 'Yolculuk yönetici tarafından iptal edildi.');
+      showAlert('Yolculuk İptal', 'Yolculuk iptal edildi.');
     });
 
-    newSocket.on('error', (data) => Alert.alert('Hata', data.message));
+    newSocket.on('error', (data) => showAlert('Hata', data.message));
 
-    return () => newSocket.disconnect();
+    return () => { clearInterval(heartbeat); newSocket.dispose(); };
   }, []);
 
   useEffect(() => {
@@ -119,12 +141,13 @@ export default function DriverScreen({ onLogout, token, userId }) {
     (async () => {
       let { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== 'granted') {
-        Alert.alert('Hata', 'Konum izni reddedildi!');
+        showAlert('Hata', 'Konum izni reddedildi!');
         return;
       }
       sub = await Location.watchPositionAsync(
         { accuracy: Location.Accuracy.High, timeInterval: 5000, distanceInterval: 10 },
         (loc) => {
+          if (demoRef.current) return; // demo konumu açıkken gerçek konumu yok say
           setLocation(loc.coords);
           if (socket) {
             socket.emit('updateLocation', { driverId: userId, latitude: loc.coords.latitude, longitude: loc.coords.longitude });
@@ -134,6 +157,19 @@ export default function DriverScreen({ onLogout, token, userId }) {
     })();
     return () => { if (sub && sub.remove) { try { sub.remove(); } catch(e){} } };
   }, [socket]);
+
+  // Demo konumu: sabit durak konumunu düzenli aralıkla sunucuya gönderir (sunucu yine sınırı kendisi hesaplar).
+  useEffect(() => {
+    demoRef.current = demoOn;
+    if (!DEMO_MODE || !demoOn || !socket) return undefined;
+    const send = () => {
+      setLocation(DEMO_POS);
+      socket.emit('updateLocation', { driverId: userId, latitude: DEMO_POS.latitude, longitude: DEMO_POS.longitude });
+    };
+    send();
+    const timer = setInterval(send, 5000);
+    return () => clearInterval(timer);
+  }, [demoOn, socket, userId]);
 
   const addNotification = (msg) => setNotifications(p => [{ id: Date.now(), text: msg, time: new Date() }, ...p].slice(0, 20));
   const joinQueue = () => socket?.emit('joinQueue', { driverId: userId });
@@ -145,6 +181,7 @@ export default function DriverScreen({ onLogout, token, userId }) {
       if (!accepted) { setTripModal(false); setPendingTrip(null); }
     }
   };
+  const startTrip = () => activeTrip && socket?.emit('startTrip', { tripId: activeTrip.id, driverId: userId });
   const completeTrip = () => activeTrip && socket?.emit('completeTrip', { tripId: activeTrip.id, driverId: userId });
 
   const renderDashboard = () => (
@@ -152,7 +189,7 @@ export default function DriverScreen({ onLogout, token, userId }) {
       <Text style={styles.sectionTitle}>Durumunuz</Text>
       <View style={styles.statusRow}>
         {['available', 'busy', 'offline'].map((s) => (
-          <TouchableOpacity key={s} style={[styles.statusBtn, { backgroundColor: STATUS_COLORS[s] }, driverStatus === s && styles.statusBtnActive]} onPress={() => changeStatus(s)}>
+          <TouchableOpacity key={s} style={[styles.statusBtn, { backgroundColor: STATUS_COLORS[s] }, driverStatus === s && styles.statusBtnActive]} disabled={s === 'busy' || !!activeTrip} onPress={() => changeStatus(s)}>
             <Text style={styles.statusBtnText}>{STATUS_LABELS[s]}</Text>
           </TouchableOpacity>
         ))}
@@ -163,7 +200,13 @@ export default function DriverScreen({ onLogout, token, userId }) {
         <Text style={styles.cardValue}>{isInside ? '✅ Sınır İçindesiniz' : '❌ Sınır Dışındasınız'}</Text>
       </View>
 
-      <View style={[styles.card, { borderLeftColor: '#2196F3' }]}>
+      {DEMO_MODE && (
+        <TouchableOpacity style={[styles.btn, demoOn ? styles.btnDanger : styles.btnPrimary, { marginBottom: 12 }]} onPress={() => setDemoOn((v) => !v)}>
+          <Text style={styles.btnText}>{demoOn ? 'Demo konumunu kapat' : 'Demo konumu: Taksim durağı'}</Text>
+        </TouchableOpacity>
+      )}
+
+      <View style={[styles.card, { borderLeftColor: '#14285A' }]}>
         <Text style={styles.cardTitle}>Sıra Durumu</Text>
         {queuePosition ? (
           <>
@@ -185,12 +228,19 @@ export default function DriverScreen({ onLogout, token, userId }) {
 
       {activeTrip && (
         <View style={[styles.card, { borderLeftColor: '#FF9800' }]}>
-          <Text style={styles.cardTitle}>🚗 Aktif Yolculuk</Text>
-          <Text style={styles.cardValue}>{activeTrip.destination || 'Hedef belirtilmemiş'}</Text>
+          <Text style={styles.cardTitle}>{activeTrip.status === 'in_progress' ? '🚗 Yolculuk Sürüyor' : '🚗 Yolcu Alınacak'}</Text>
+          <Text style={styles.cardValue}>{activeTrip.destinationAddress || activeTrip.destination || 'Hedef belirtilmemiş'}</Text>
+          {!!activeTrip.pickupAddress && <Text style={styles.cardSub}>Alınacak nokta: {activeTrip.pickupAddress}</Text>}
           <Text style={styles.cardSub}>Müşteri: {activeTrip.customerName || 'Anonim'}</Text>
-          <TouchableOpacity style={[styles.btn, { backgroundColor: '#4CAF50' }]} onPress={completeTrip}>
-            <Text style={styles.btnText}>Yolculuğu Tamamla</Text>
-          </TouchableOpacity>
+          {activeTrip.status === 'in_progress' ? (
+            <TouchableOpacity style={[styles.btn, { backgroundColor: '#4CAF50' }]} onPress={completeTrip}>
+              <Text style={styles.btnText}>Yolculuğu Tamamla</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={startTrip}>
+              <Text style={styles.btnText}>Yolculuğu Başlat</Text>
+            </TouchableOpacity>
+          )}
         </View>
       )}
 
@@ -225,7 +275,7 @@ export default function DriverScreen({ onLogout, token, userId }) {
 
   const renderMap = () => {
     if (Platform.OS === 'web') return <View style={styles.center}><Text style={styles.emptyText}>Harita web'de kullanılamaz</Text></View>;
-    if (!location) return <View style={styles.center}><ActivityIndicator color="#FFC107" /><Text style={{color:'#666', marginTop:8}}>Konum aranıyor...</Text></View>;
+    if (!location) return <View style={styles.center}><ActivityIndicator color="#14285A" /><Text style={{color:'#5B6685', marginTop:8}}>Konum aranıyor...</Text></View>;
 
     const visibleStations = stations.filter(s => {
       const latDiff = Math.abs(s.latitude - mapRegion.latitude);
@@ -244,7 +294,7 @@ export default function DriverScreen({ onLogout, token, userId }) {
           <Marker key={`st-${s.id}`} coordinate={{ latitude: s.latitude, longitude: s.longitude }} pinColor="blue" title={s.name} description="Taksi Durağı" />
         ))}
         {allDrivers.map((d) => (
-          <Marker key={d.id} coordinate={{ latitude: d.latitude, longitude: d.longitude }} pinColor={queue.includes(d.id)?'#FFC107':STATUS_COLORS[d.status]||'#9E9E9E'} title={d.name} description={`${STATUS_LABELS[d.status]} | ${d.licensePlate}`} />
+          <Marker key={d.id} coordinate={{ latitude: d.latitude, longitude: d.longitude }} pinColor={queue.includes(d.id)?'#14285A':STATUS_COLORS[d.status]||'#9E9E9E'} title={d.name} description={`${STATUS_LABELS[d.status]} | ${d.licensePlate}`} />
         ))}
       </MapView>
     );
@@ -252,7 +302,7 @@ export default function DriverScreen({ onLogout, token, userId }) {
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#1a1a2e" />
+      <StatusBar barStyle="light-content" backgroundColor="#14285A" />
       <View style={styles.header}>
         <View style={{flexDirection:'row', alignItems:'center'}}>
           <Text style={styles.headerTitle}>🚕 Sürücü Paneli</Text>
@@ -294,7 +344,8 @@ export default function DriverScreen({ onLogout, token, userId }) {
               <>
                 <Text style={styles.modalText}>Müşteri: {pendingTrip.customerName || 'Anonim'}</Text>
                 <Text style={styles.modalText}>Telefon: {pendingTrip.customerPhone || '-'}</Text>
-                <Text style={styles.modalText}>Hedef: {pendingTrip.destination || 'Belirtilmedi'}</Text>
+                <Text style={styles.modalText}>Alınacak nokta: {pendingTrip.pickupAddress || '-'}</Text>
+                <Text style={styles.modalText}>Hedef: {pendingTrip.destinationAddress || pendingTrip.destination || 'Belirtilmedi'}</Text>
               </>
             )}
              <Text style={styles.modalWarn}>30 saniye içinde yanıtlamazsanız başka sürücüye atanır!</Text>
@@ -310,43 +361,43 @@ export default function DriverScreen({ onLogout, token, userId }) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#1a1a2e' },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16, backgroundColor: '#0f0f23' },
-  headerTitle: { fontSize: 20, fontWeight: 'bold', color: '#FFC107' },
+  container: { flex: 1, backgroundColor: '#F4F6FB' },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16, backgroundColor: '#14285A' },
+  headerTitle: { fontSize: 20, fontWeight: 'bold', color: '#FFFFFF' },
   statusDot: { width: 12, height: 12, borderRadius: 6, marginLeft: 8 },
-  tabsRow: { flexDirection: 'row', backgroundColor: '#0f0f23', paddingHorizontal: 10, paddingBottom: 10 },
+  tabsRow: { flexDirection: 'row', backgroundColor: '#14285A', paddingHorizontal: 10, paddingBottom: 10 },
   topTab: { flex: 1, paddingVertical: 10, alignItems: 'center', borderBottomWidth: 2, borderBottomColor: 'transparent' },
-  topTabActive: { borderBottomColor: '#FFC107' },
-  topTabText: { color: '#888', fontSize: 13 },
-  topTabTextActive: { color: '#FFC107', fontWeight: 'bold' },
+  topTabActive: { borderBottomColor: '#FFFFFF' },
+  topTabText: { color: '#B8C2E0', fontSize: 13 },
+  topTabTextActive: { color: '#FFFFFF', fontWeight: 'bold' },
   tabContent: { flex: 1, padding: 16 },
-  sectionTitle: { fontSize: 18, fontWeight: 'bold', color: '#fff', marginBottom: 12, marginTop: 10 },
+  sectionTitle: { fontSize: 18, fontWeight: 'bold', color: '#101B3D', marginBottom: 12, marginTop: 10 },
   statusRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 16 },
   statusBtn: { flex: 1, padding: 12, borderRadius: 8, marginHorizontal: 4, alignItems: 'center', opacity: 0.5 },
-  statusBtnActive: { opacity: 1, borderWidth: 2, borderColor: '#fff' },
+  statusBtnActive: { opacity: 1, borderWidth: 2, borderColor: '#101B3D' },
   statusBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 12 },
-  card: { backgroundColor: '#0f0f23', padding: 16, borderRadius: 12, marginBottom: 16, borderLeftWidth: 4 },
-  cardTitle: { fontSize: 14, color: '#aaa', marginBottom: 4 },
-  cardValue: { fontSize: 18, color: '#fff', fontWeight: 'bold', marginBottom: 8 },
-  cardSub: { fontSize: 13, color: '#888', marginBottom: 12 },
+  card: { backgroundColor: '#FFFFFF', padding: 16, borderRadius: 12, marginBottom: 16, borderLeftWidth: 4 },
+  cardTitle: { fontSize: 14, color: '#5B6685', marginBottom: 4 },
+  cardValue: { fontSize: 18, color: '#101B3D', fontWeight: 'bold', marginBottom: 8 },
+  cardSub: { fontSize: 13, color: '#5B6685', marginBottom: 12 },
   btn: { padding: 14, borderRadius: 8, alignItems: 'center', marginTop: 8 },
-  btnPrimary: { backgroundColor: '#FFC107' },
+  btnPrimary: { backgroundColor: '#14285A' },
   btnDanger: { backgroundColor: '#F44336' },
   btnDisabled: { opacity: 0.5 },
-  btnText: { color: '#1a1a2e', fontWeight: 'bold', fontSize: 16 },
-  queueItem: { flexDirection: 'row', alignItems: 'center', padding: 16, backgroundColor: '#0f0f23', borderRadius: 8, marginBottom: 8 },
-  queueItemSelf: { borderColor: '#FFC107', borderWidth: 1 },
-  queueNum: { fontSize: 24, fontWeight: 'bold', color: '#FFC107', marginRight: 16, width: 30 },
-  queueName: { fontSize: 16, color: '#fff', fontWeight: '500' },
-  queuePlate: { fontSize: 14, color: '#aaa' },
-  notifItem: { backgroundColor: '#0f0f23', padding: 16, borderRadius: 8, marginBottom: 8 },
-  notifText: { color: '#fff', fontSize: 14 },
-  notifTime: { color: '#666', fontSize: 12, marginTop: 4, alignSelf: 'flex-end' },
-  emptyText: { color: '#888', textAlign: 'center', marginTop: 20, fontSize: 16 },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#1a1a2e' },
+  btnText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 16 },
+  queueItem: { flexDirection: 'row', alignItems: 'center', padding: 16, backgroundColor: '#FFFFFF', borderRadius: 8, marginBottom: 8 },
+  queueItemSelf: { borderColor: '#14285A', borderWidth: 1 },
+  queueNum: { fontSize: 24, fontWeight: 'bold', color: '#14285A', marginRight: 16, width: 30 },
+  queueName: { fontSize: 16, color: '#101B3D', fontWeight: '500' },
+  queuePlate: { fontSize: 14, color: '#5B6685' },
+  notifItem: { backgroundColor: '#FFFFFF', padding: 16, borderRadius: 8, marginBottom: 8 },
+  notifText: { color: '#101B3D', fontSize: 14 },
+  notifTime: { color: '#5B6685', fontSize: 12, marginTop: 4, alignSelf: 'flex-end' },
+  emptyText: { color: '#5B6685', textAlign: 'center', marginTop: 20, fontSize: 16 },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#F4F6FB' },
   modalBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', padding: 20 },
-  modalContent: { backgroundColor: '#1a1a2e', padding: 24, borderRadius: 16, borderWidth: 1, borderColor: '#2a2a3e' },
-  modalTitle: { fontSize: 24, fontWeight: 'bold', color: '#FFC107', marginBottom: 16, textAlign: 'center' },
-  modalText: { fontSize: 16, color: '#fff', marginBottom: 8 },
+  modalContent: { backgroundColor: '#F4F6FB', padding: 24, borderRadius: 16, borderWidth: 1, borderColor: '#D8DEEB' },
+  modalTitle: { fontSize: 24, fontWeight: 'bold', color: '#14285A', marginBottom: 16, textAlign: 'center' },
+  modalText: { fontSize: 16, color: '#101B3D', marginBottom: 8 },
   modalWarn: { color: '#F44336', marginVertical: 16, textAlign: 'center', fontSize: 13 }
 });

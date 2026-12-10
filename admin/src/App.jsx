@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
 import Login from './Login';
+import LiveMap from './LiveMap';
 import './index.css';
+import { API, authFetch, clearTokens, refreshSession } from './api';
 
-const API = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+const TRIP_LABELS = { pending: 'Bekliyor', assigned: 'Atandı', accepted: 'Kabul edildi', in_progress: 'Yolda', completed: 'Tamamlandı', cancelled: 'İptal' };
 
 function App() {
   const [user, setUser] = useState(null);
@@ -11,8 +13,12 @@ function App() {
 
   const [socket, setSocket] = useState(null);
   const [connected, setConnected] = useState(false);
-  const [drivers, setDrivers] = useState([]);
-  const [queue, setQueue] = useState([]);
+  const [liveDrivers, setLiveDrivers] = useState([]);
+  const [allDrivers, setAllDrivers] = useState([]);
+  const [queues, setQueues] = useState({});
+  const [stations, setStations] = useState([]);
+  const [stationId, setStationId] = useState('');
+  const [stationForm, setStationForm] = useState({ name: '', centerLat: '', centerLng: '', radiusMeters: '300' });
   const [trips, setTrips] = useState([]);
   const [hourlyStats, setHourlyStats] = useState([]);
   const [tab, setTab] = useState('dashboard');
@@ -25,22 +31,8 @@ function App() {
 
   const checkToken = async () => {
     try {
-      const refreshToken = localStorage.getItem('refreshToken');
-      if (refreshToken) {
-        const res = await fetch(`${API}/auth/refresh`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ refreshToken })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          localStorage.setItem('accessToken', data.accessToken);
-          setUser({ role: data.role });
-        } else {
-          localStorage.removeItem('accessToken');
-          localStorage.removeItem('refreshToken');
-        }
-      }
+      const data = await refreshSession();
+      if (data?.role === 'admin') setUser({ role: data.role });
     } catch (e) {
       console.log('Token check error', e);
     } finally {
@@ -55,8 +47,7 @@ function App() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('accessToken');
-    localStorage.removeItem('refreshToken');
+    clearTokens();
     setUser(null);
     if (socket) socket.disconnect();
   };
@@ -64,15 +55,31 @@ function App() {
   useEffect(() => {
     if (!user) return;
 
-    const s = io(API);
+    const s = io(API, { auth: (cb) => cb({ token: localStorage.getItem('accessToken') }) });
     setSocket(s);
 
-    s.on('connect', () => setConnected(true));
+    // Request a snapshot on every (re)connect.
+    s.on('connect', () => { setConnected(true); s.emit('getState'); });
     s.on('disconnect', () => setConnected(false));
+    // A rejected handshake is not retried automatically: refresh, then reconnect.
+    let retry;
+    s.on('connect_error', () => {
+      setConnected(false);
+      if (s.active) return;
+      clearTimeout(retry);
+      retry = setTimeout(async () => {
+        try { await refreshSession(); } catch (e) { console.error(e); }
+        if (!localStorage.getItem('refreshToken')) setUser(null);
+        else s.connect();
+      }, 3000);
+    });
+    s.on('error', (data) => window.alert(data.message));
+    s.on('tripStatusUpdate', () => { fetchTrips(); fetchHourlyStats(); });
+    s.on('admin:assigned', () => fetchTrips());
 
     s.on('stateUpdate', (data) => {
-      setDrivers(data.drivers || []);
-      setQueue(data.queue || []);
+      setLiveDrivers(data.drivers || []);
+      setQueues(data.queue || {});
     });
 
     s.on('admin:tripCreated', () => {
@@ -91,52 +98,75 @@ function App() {
     });
 
     // Initial fetch
-    s.emit('getState');
+    fetchStations();
+    fetchDrivers();
     fetchTrips();
     fetchHourlyStats();
 
     const interval = setInterval(() => {
+      fetchStations();
+      fetchDrivers();
       fetchTrips();
       fetchHourlyStats();
     }, 30000);
 
-    return () => { s.disconnect(); clearInterval(interval); };
+    return () => { s.disconnect(); clearInterval(interval); clearTimeout(retry); };
   }, [user]);
 
-  const fetchTrips = async () => {
+  const loadList = async (path, setter) => {
     try {
-      const res = await fetch(`${API}/admin/trips/today`, {
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('accessToken')}` }
-      });
-      const data = await res.json();
-      setTrips(data);
+      const res = await authFetch(path);
+      if (res.ok) setter(await res.json());
+      else if (res.status === 401) setUser(null);
     } catch (e) { console.error(e); }
   };
+  const fetchTrips = () => loadList('/admin/trips', setTrips);
+  const fetchHourlyStats = () => loadList('/admin/trips/hourly', setHourlyStats);
+  const fetchStations = () => loadList('/admin/stations', setStations);
+  const fetchDrivers = () => loadList('/admin/drivers/all', setAllDrivers);
 
-  const fetchHourlyStats = async () => {
-    try {
-      const res = await fetch(`${API}/admin/trips/hourly`, {
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('accessToken')}` }
-      });
-      const data = await res.json();
-      setHourlyStats(data);
-    } catch (e) { console.error(e); }
+  const approveDriver = async (driverId) => {
+    const res = await authFetch(`/admin/drivers/${driverId}/approve`, { method: 'POST' });
+    if (!res.ok) window.alert('Sürücü onaylanamadı.');
+    fetchDrivers();
+  };
+
+  const createStation = async (e) => {
+    e.preventDefault();
+    const number = (v) => (String(v).trim() === '' ? NaN : Number(String(v).replace(',', '.')));
+    const body = {
+      name: stationForm.name.trim(),
+      centerLat: number(stationForm.centerLat),
+      centerLng: number(stationForm.centerLng),
+      radiusMeters: number(stationForm.radiusMeters),
+    };
+    if (!body.name || Object.values(body).some(Number.isNaN)) return window.alert('Tüm alanları doldurun.');
+    const res = await authFetch('/admin/stations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) return window.alert((await res.json()).message || 'Durak eklenemedi.');
+    setStationForm({ name: '', centerLat: '', centerLng: '', radiusMeters: '300' });
+    fetchStations();
   };
 
   const removeFromQueue = (driverId) => {
     socket?.emit('admin:removeFromQueue', { driverId });
   };
 
-  const reorderQueue = (fromIdx, toIdx) => {
-    const newQueue = [...queue];
+  const reorderQueue = (sid, fromIdx, toIdx) => {
+    const newQueue = [...queues[sid]];
     const [moved] = newQueue.splice(fromIdx, 1);
     newQueue.splice(toIdx, 0, moved);
-    socket?.emit('admin:reorderQueue', { queue: newQueue });
+    socket?.emit('admin:reorderQueue', { stationId: sid, queue: newQueue });
   };
 
   const createTrip = () => {
+    const selected = stationId || stations[0]?.id;
+    if (!selected) return window.alert('Önce bir durak tanımlanmalı.');
     socket?.emit('admin:createTrip', {
-      stationId: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890',
+      stationId: selected,
       ...tripForm,
     });
     setTripForm({ customerName: '', customerPhone: '', destination: '' });
@@ -160,24 +190,32 @@ function App() {
 
   const deleteDriver = async (driverId) => {
     if (window.confirm('Bu sürücüyü sistemden kalıcı olarak silmek istediğinize emin misiniz? Bu işlem geri alınamaz!')) {
-      await fetch(`${API}/admin/drivers/${driverId}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('accessToken')}` },
-      });
+      await authFetch(`/admin/drivers/${driverId}`, { method: 'DELETE' });
+      fetchDrivers();
       socket?.emit('getState');
     }
   };
 
   const deleteTrip = async (tripId) => {
     if (window.confirm('Bu yolculuğu sistemden kalıcı olarak silmek istediğinize emin misiniz? Bu işlem geri alınamaz!')) {
-      await fetch(`${API}/admin/trips/${tripId}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('accessToken')}` },
-      });
+      await authFetch(`/admin/trips/${tripId}`, { method: 'DELETE' });
       fetchTrips();
     }
   };
 
+  // Registered drivers come from REST (including those without a location yet);
+  // the socket snapshot supplies live status and coordinates.
+  const drivers = allDrivers.map(d => ({ ...d, ...liveDrivers.find(l => l.id === d.id) }));
+  const queue = Object.values(queues).flat();
+  const stationName = (id) => stations.find(s => s.id === id)?.name || '-';
+  const queuePosition = (id) => {
+    const list = Object.values(queues).find(q => q.includes(id));
+    return list ? list.indexOf(id) + 1 : 0;
+  };
+  // Show today's trips plus any older request that is still open.
+  const today = new Date().toDateString();
+  const visibleTrips = trips.filter(t => ['pending', 'assigned', 'accepted', 'in_progress'].includes(t.status) || new Date(t.createdAt).toDateString() === today);
+  const todayTrips = trips.filter(t => new Date(t.createdAt).toDateString() === today);
   const availableCount = drivers.filter(d => d.status === 'available').length;
   const busyCount = drivers.filter(d => d.status === 'busy').length;
   const offlineCount = drivers.filter(d => d.status === 'offline').length;
@@ -200,7 +238,7 @@ function App() {
         <div className="stat-card success"><div className="label">Müsait Sürücü</div><div className="value">{availableCount}</div></div>
         <div className="stat-card danger"><div className="label">Meşgul Sürücü</div><div className="value">{busyCount}</div></div>
         <div className="stat-card warning"><div className="label">Sırada Bekleyen</div><div className="value">{queue.length}</div></div>
-        <div className="stat-card info"><div className="label">Bugünkü Yolculuk</div><div className="value">{trips.length}</div></div>
+        <div className="stat-card info"><div className="label">Bugünkü Yolculuk</div><div className="value">{todayTrips.length}</div></div>
       </div>
 
       <div className="table-container">
@@ -214,12 +252,15 @@ function App() {
           <tbody>
             {drivers.map(d => (
               <tr key={d.id}>
-                <td>{d.name}</td>
+                <td>{d.name} {d.isApproved === false && <span className="badge pending">Onay bekliyor</span>}</td>
                 <td>{d.licensePlate}</td>
                 <td><span className={`badge ${d.status}`}>{d.status === 'available' ? 'Müsait' : d.status === 'busy' ? 'Meşgul' : 'Çevrimdışı'}</span></td>
-                <td>{queue.includes(d.id) ? <span className="badge in-queue">#{queue.indexOf(d.id) + 1}</span> : '-'}</td>
-                <td style={{fontSize:12, color:'#888'}}>{d.latitude?.toFixed(4)}, {d.longitude?.toFixed(4)}</td>
+                <td>{queuePosition(d.id) ? <span className="badge in-queue">#{queuePosition(d.id)}</span> : '-'}</td>
+                <td style={{fontSize:12, color:'#888'}}>{d.latitude != null ? `${d.latitude.toFixed(4)}, ${d.longitude.toFixed(4)}` : "-"}</td>
                 <td style={{display:'flex', gap:4, flexWrap:'wrap'}}>
+                  {d.isApproved === false && (
+                    <button className="btn btn-success btn-sm" onClick={() => approveDriver(d.id)}>Onayla</button>
+                  )}
                   {d.status !== 'offline' && (
                     <button className="btn btn-danger btn-sm" onClick={() => forceOffline(d.id)}>Çıkar</button>
                   )}
@@ -244,25 +285,63 @@ function App() {
       </div>
 
       <div className="queue-list">
-        {queue.map((driverId, i) => {
-          const d = drivers.find(x => x.id === driverId);
-          return (
-            <div key={driverId} className="queue-item">
-              <span className="queue-num">{i + 1}</span>
-              <div style={{flex:1}}>
-                <div className="queue-name">{d?.name || 'Bilinmiyor'}</div>
-                <div className="queue-plate">{d?.licensePlate || ''}</div>
-              </div>
-              <div style={{display:'flex', gap:8}}>
-                {i > 0 && <button className="btn btn-primary btn-sm" onClick={() => reorderQueue(i, i-1)}>↑</button>}
-                {i < queue.length - 1 && <button className="btn btn-primary btn-sm" onClick={() => reorderQueue(i, i+1)}>↓</button>}
-                <button className="btn btn-danger btn-sm" onClick={() => removeFromQueue(driverId)}>Kaldır</button>
-              </div>
-            </div>
-          );
-        })}
+        {Object.entries(queues).filter(([, list]) => list.length > 0).map(([sid, list]) => (
+          <div key={sid}>
+            <h3 style={{margin:'12px 0'}}>{stationName(sid)}</h3>
+            {list.map((driverId, i) => {
+              const d = drivers.find(x => x.id === driverId);
+              return (
+                <div key={driverId} className="queue-item">
+                  <span className="queue-num">{i + 1}</span>
+                  <div style={{flex:1}}>
+                    <div className="queue-name">{d?.name || 'Bilinmiyor'}</div>
+                    <div className="queue-plate">{d?.licensePlate || ''}</div>
+                  </div>
+                  <div style={{display:'flex', gap:8}}>
+                    {i > 0 && <button className="btn btn-primary btn-sm" onClick={() => reorderQueue(sid, i, i-1)}>↑</button>}
+                    {i < list.length - 1 && <button className="btn btn-primary btn-sm" onClick={() => reorderQueue(sid, i, i+1)}>↓</button>}
+                    <button className="btn btn-danger btn-sm" onClick={() => removeFromQueue(driverId)}>Kaldır</button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ))}
         {queue.length === 0 && <div style={{textAlign:'center', padding:40, color:'#888'}}>Sırada kimse yok</div>}
       </div>
+    </>
+  );
+
+  const renderStations = () => (
+    <>
+    <form className="chart-container" onSubmit={createStation}>
+      <h3 style={{marginBottom:16}}>+ Yeni Durak</h3>
+      {[['name', 'Durak adı', 'Beşiktaş İskele'], ['centerLat', 'Enlem', '41.0430'], ['centerLng', 'Boylam', '29.0070'], ['radiusMeters', 'Yarıçap (metre)', '300']].map(([key, label, hint]) => (
+        <div className="form-group" key={key}>
+          <label>{label}</label>
+          <input value={stationForm[key]} placeholder={hint} onChange={e => setStationForm({ ...stationForm, [key]: e.target.value })} />
+        </div>
+      ))}
+      <button className="btn btn-primary" type="submit">Durak Ekle</button>
+    </form>
+    <div className="table-container">
+      <div className="table-header"><h2>📍 Duraklar</h2></div>
+      <table>
+        <thead><tr><th>Ad</th><th>Merkez</th><th>Yarıçap</th><th>Sürücü</th><th>Sırada</th></tr></thead>
+        <tbody>
+          {stations.map(s => (
+            <tr key={s.id}>
+              <td>{s.name}</td>
+              <td>{s.centerLat?.toFixed(4)}, {s.centerLng?.toFixed(4)}</td>
+              <td>{s.radiusMeters} m</td>
+              <td>{drivers.filter(d => d.stationId === s.id).length}</td>
+              <td>{queues[s.id]?.length || 0}</td>
+            </tr>
+          ))}
+          {stations.length === 0 && <tr><td colSpan="5" style={{textAlign:'center', padding:30, color:'#888'}}>Durak yok</td></tr>}
+        </tbody>
+      </table>
+    </div>
     </>
   );
 
@@ -278,18 +357,18 @@ function App() {
             <tr><th>Müşteri</th><th>Hedef</th><th>Durum</th><th>Sürücü</th><th>Tarih</th><th>İşlem</th></tr>
           </thead>
           <tbody>
-            {trips.map(t => {
+            {visibleTrips.map(t => {
               const d = drivers.find(x => x.id === t.driverId);
               return (
                 <tr key={t.id}>
-                  <td>{t.customerName || 'Anonim'}</td>
-                  <td>{t.destination || '-'}</td>
-                  <td><span className={`badge ${t.status}`}>{t.status}</span></td>
+                  <td>{t.customerName || (t.passengerId ? 'Uygulama yolcusu' : 'Anonim')}</td>
+                  <td>{t.destinationAddress || t.destination || '-'}</td>
+                  <td><span className={`badge ${t.status}`}>{TRIP_LABELS[t.status] || t.status}</span></td>
                   <td>{d?.name || (t.driverId ? t.driverId.slice(0,8) + '...' : '-')}</td>
                   <td style={{fontSize:12}}>{new Date(t.createdAt).toLocaleTimeString('tr-TR')}</td>
                   <td style={{display:'flex', gap:4, flexWrap:'wrap'}}>
-                    {t.status === 'pending' && queue.length > 0 && (
-                      <button className="btn btn-warning btn-sm" onClick={() => manualAssign(t.id, queue[0])}>Ata</button>
+                    {t.status === 'pending' && queues[t.stationId]?.length > 0 && (
+                      <button className="btn btn-warning btn-sm" onClick={() => manualAssign(t.id, queues[t.stationId][0])}>Ata</button>
                     )}
                     {t.status !== 'completed' && t.status !== 'cancelled' && (
                       <button className="btn btn-danger btn-sm" onClick={() => cancelTrip(t.id)}>İptal</button>
@@ -299,7 +378,7 @@ function App() {
                 </tr>
               );
             })}
-            {trips.length === 0 && <tr><td colSpan="6" style={{textAlign:'center', padding:30, color:'#888'}}>Bugün yolculuk yok</td></tr>}
+            {visibleTrips.length === 0 && <tr><td colSpan="6" style={{textAlign:'center', padding:30, color:'#888'}}>Bugün yolculuk yok</td></tr>}
           </tbody>
         </table>
       </div>
@@ -311,9 +390,9 @@ function App() {
     return (
       <>
         <div className="stats-row">
-          <div className="stat-card info"><div className="label">Bugünkü Toplam</div><div className="value">{trips.length}</div></div>
-          <div className="stat-card success"><div className="label">Tamamlanan</div><div className="value">{trips.filter(t=>t.status==='completed').length}</div></div>
-          <div className="stat-card danger"><div className="label">İptal Edilen</div><div className="value">{trips.filter(t=>t.status==='cancelled').length}</div></div>
+          <div className="stat-card info"><div className="label">Bugünkü Toplam</div><div className="value">{todayTrips.length}</div></div>
+          <div className="stat-card success"><div className="label">Tamamlanan</div><div className="value">{todayTrips.filter(t=>t.status==='completed').length}</div></div>
+          <div className="stat-card danger"><div className="label">İptal Edilen</div><div className="value">{todayTrips.filter(t=>t.status==='cancelled').length}</div></div>
           <div className="stat-card warning"><div className="label">Aktif Sürücü</div><div className="value">{drivers.filter(d=>d.status!=='offline').length}</div></div>
         </div>
 
@@ -363,7 +442,9 @@ function App() {
         {[
           {key:'dashboard', label:'📊 Dashboard'},
           {key:'queue', label:`📋 Sıra (${queue.length})`},
-          {key:'trips', label:`🚗 Yolculuklar (${trips.length})`},
+          {key:'trips', label:`🚗 Yolculuklar (${visibleTrips.length})`},
+          {key:'stations', label:`📍 Duraklar (${stations.length})`},
+          {key:'map', label:'🗺️ Harita'},
           {key:'analytics', label:'📈 Analitik'},
         ].map(t => (
           <button key={t.key} className={tab === t.key ? 'active' : ''} onClick={() => setTab(t.key)}>{t.label}</button>
@@ -374,6 +455,8 @@ function App() {
         {tab === 'dashboard' && renderDashboard()}
         {tab === 'queue' && renderQueue()}
         {tab === 'trips' && renderTrips()}
+        {tab === 'stations' && renderStations()}
+        {tab === 'map' && <LiveMap stations={stations} drivers={drivers} trips={trips} queues={queues} />}
         {tab === 'analytics' && renderAnalytics()}
       </div>
 
@@ -382,6 +465,12 @@ function App() {
         <div className="modal-overlay" onClick={() => setTripModal(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <h2>🚗 Yeni Yolculuk Oluştur</h2>
+            <div className="form-group">
+              <label>Durak</label>
+              <select value={stationId || stations[0]?.id || ''} onChange={e => setStationId(e.target.value)}>
+                {stations.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </div>
             <div className="form-group">
               <label>Müşteri Adı</label>
               <input value={tripForm.customerName} onChange={e => setTripForm({...tripForm, customerName: e.target.value})} placeholder="Müşteri adı..." />

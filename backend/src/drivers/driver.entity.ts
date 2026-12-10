@@ -34,6 +34,10 @@ export class Driver {
   @Column({ type: 'enum', enum: DriverStatus, default: DriverStatus.OFFLINE })
   status: DriverStatus;
 
+  /** Self-registered drivers cannot take trips until an administrator approves them. */
+  @Column({ type: 'boolean', default: true })
+  isApproved: boolean;
+
   @Column({ type: 'timestamp', nullable: true })
   joinedQueueAt: Date;
 

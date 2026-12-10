@@ -160,6 +160,8 @@ migrationSuite('Passenger foundation migration (PostgreSQL integration)', () => 
           INSERT INTO "trips" ("id", "stationId", "passengerId", "pickupLatitude", "pickupLongitude", "destinationLatitude", "destinationLongitude", "pickupAddress", "destinationAddress")
           VALUES ($1, $2, $3, 41.01, 28.97, 40.99, 29.02, 'Pickup', 'Destination')
         `, [passengerTripId, randomUUID(), passengerId]);
+        // The current entity also reads startedAt (added by a later migration).
+        await scoped.query(`ALTER TABLE "trips" ADD COLUMN "startedAt" timestamp NULL`);
         const tripsService = new TripsService(scoped.getRepository(Trip), {} as DriversService);
         expect((await tripsService.requirePassengerTrip(passengerId, passengerTripId)).id).toBe(passengerTripId);
         await expect(tripsService.requirePassengerTrip(legacyUserId, passengerTripId)).rejects.toThrow(/Trip not found/);
@@ -167,6 +169,7 @@ migrationSuite('Passenger foundation migration (PostgreSQL integration)', () => 
           INSERT INTO "trips" ("id", "stationId", "passengerId", "pickupLatitude", "pickupLongitude")
           VALUES ($1, $2, $3, 91, 28)
         `, [randomUUID(), randomUUID(), passengerId])).rejects.toThrow();
+        await scoped.query(`ALTER TABLE "trips" DROP COLUMN "startedAt"`);
         await expect(migration.down(queryRunner)).rejects.toThrow(/passenger accounts exist/);
         await scoped.query(`DELETE FROM "users" WHERE "id" = $1`, [passengerId]);
         const [orphanedTrip] = await scoped.query(`SELECT "passengerId" FROM "trips" WHERE "id" = $1`, [passengerTripId]);

@@ -18,4 +18,15 @@ describe('AdminController station creation', () => {
     await expect(controller.createStation({ name: 'Station', centerLat: 91, centerLng: 0 }))
       .rejects.toBeInstanceOf(BadRequestException);
   });
+
+  it('stores a closed GeoJSON ring around the center', async () => {
+    const create = jest.fn();
+    const withCreate = new AdminController({} as any, {} as any, { create } as any, {} as any);
+    await withCreate.createStation({ name: ' Beşiktaş ', centerLat: 41, centerLng: 29, radiusMeters: 300 });
+    const station = create.mock.calls[0][0];
+    const ring = station.geofence.coordinates[0];
+    expect(station.name).toBe('Beşiktaş');
+    expect(ring).toHaveLength(33);
+    expect(ring[32]).toEqual(ring[0]);
+  });
 });

@@ -4,9 +4,13 @@ export enum TripStatus {
   PENDING = 'pending',
   ASSIGNED = 'assigned',
   ACCEPTED = 'accepted',
+  IN_PROGRESS = 'in_progress',
   COMPLETED = 'completed',
   CANCELLED = 'cancelled',
 }
+
+/** Statuses in which a driver is occupied by the trip. */
+export const DRIVER_ACTIVE_STATUSES = [TripStatus.ASSIGNED, TripStatus.ACCEPTED, TripStatus.IN_PROGRESS];
 
 @Entity('trips')
 @Index('IDX_trips_passengerId', ['passengerId'])
@@ -58,6 +62,9 @@ export class Trip {
 
   @Column({ type: 'timestamp', nullable: true })
   acceptedAt: Date;
+
+  @Column({ type: 'timestamp', nullable: true })
+  startedAt: Date | null;
 
   @Column({ type: 'timestamp', nullable: true })
   completedAt: Date;

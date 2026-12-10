@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Delete, Body, Param, UseGuards, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Delete, Body, Param, UseGuards, BadRequestException, NotFoundException, ParseUUIDPipe } from '@nestjs/common';
 import { DriversService } from '../drivers/drivers.service';
 import { TripsService } from '../trips/trips.service';
 import { StationsService } from '../stations/stations.service';
@@ -26,6 +26,12 @@ export class AdminController {
     return this.driversService.findAll();
   }
 
+  @Post('drivers/:id/approve')
+  async approveDriver(@Param('id', ParseUUIDPipe) id: string) {
+    if (!(await this.driversService.approve(id))) throw new NotFoundException('Driver not found.');
+    return { approved: true };
+  }
+
   @Get('stations')
   async getAllStations() {
     return this.stationsService.findAll();
@@ -41,24 +47,23 @@ export class AdminController {
     ) {
       throw new BadRequestException('Station name, coordinates, or radius are invalid.');
     }
-    // Create a polygon circle approximation around the center point
-    const r = (data.radiusMeters || 100) / 111320; // rough degree conversion
-    const lat = data.centerLat;
-    const lng = data.centerLng;
-    const points: string[] = [];
-    for (let i = 0; i <= 32; i++) {
+    // Polygon approximation of a circle. A degree of longitude shrinks with latitude.
+    const radius = data.radiusMeters || 100;
+    const latRadius = radius / 111320;
+    const lngRadius = latRadius / Math.max(Math.cos((data.centerLat * Math.PI) / 180), 0.01);
+    const ring = Array.from({ length: 32 }, (_, i) => {
       const angle = (i / 32) * 2 * Math.PI;
-      points.push(`${lng + r * Math.cos(angle)} ${lat + r * Math.sin(angle)}`);
-    }
-    const wkt = `SRID=4326;POLYGON((${points.join(',')}))`;
+      return [data.centerLng + lngRadius * Math.cos(angle), data.centerLat + latRadius * Math.sin(angle)];
+    });
+    ring.push(ring[0]);
 
     return this.stationsService.create({
-      name: data.name,
+      name: data.name.trim(),
       centerLat: data.centerLat,
       centerLng: data.centerLng,
-      radiusMeters: data.radiusMeters || 100,
-      geofence: () => `ST_GeomFromEWKT('${wkt}')`,
-    } as any);
+      radiusMeters: Math.round(radius),
+      geofence: { type: 'Polygon', coordinates: [ring] },
+    });
   }
 
   @Get('trips')

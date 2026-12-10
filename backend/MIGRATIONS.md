@@ -49,3 +49,10 @@ npm run migration:revert
 ```
 
 The down migration refuses to remove the passenger role while passenger accounts exist. Export or remove those accounts using the approved data-retention procedure before retrying. Rollback removes the new trip fields, so export any passenger trip data first. The migration history is stored in TypeORM's `migrations` table. Never enable `DB_SYNC` in production as a substitute for migrations.
+
+## Later migrations
+
+- `1796605400000-TripInProgressStatus`: adds the `in_progress` trip status and a nullable `startedAt` column, and rebuilds the one-active-trip-per-passenger index to use `status NOT IN ('completed', 'cancelled')`. PostgreSQL cannot use a new enum value in the transaction that adds it, so this migration is written to account for that.
+- `1796605500000-DriverApproval`: adds `drivers."isApproved"` (default `true`, so existing drivers stay approved). Newly registered drivers start unapproved until an administrator approves them. The down migration refuses to run while unapproved drivers exist.
+
+Back up the database before applying them, as with any migration.

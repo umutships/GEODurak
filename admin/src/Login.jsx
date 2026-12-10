@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-const API = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+import { API } from './api';
 
 export default function Login({ onLogin }) {
   const [phone, setPhone] = useState('');
@@ -46,7 +46,7 @@ export default function Login({ onLogin }) {
 
   return (
     <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', background: 'var(--bg-dark)' }}>
-      <div style={{ background: 'var(--bg-card)', padding: '40px', borderRadius: '16px', width: '100%', maxWidth: '400px', boxShadow: '0 10px 30px rgba(0,0,0,0.5)' }}>
+      <div style={{ background: 'var(--bg-card)', padding: '40px', borderRadius: '16px', width: '100%', maxWidth: '400px', boxShadow: '0 10px 30px rgba(20,40,90,0.15)' }}>
         <h1 style={{ color: 'var(--accent)', textAlign: 'center', marginBottom: '8px' }}>🚕 GeoDurak</h1>
         <p style={{ color: 'var(--text-secondary)', textAlign: 'center', marginBottom: '32px' }}>Yönetici Paneli Girişi</p>
 
@@ -70,7 +70,7 @@ export default function Login({ onLogin }) {
             <div style={{ position: 'relative' }}>
               <input 
                 type={showPass ? 'text' : 'password'} 
-                placeholder="admin123" 
+                placeholder="••••••••" 
                 value={password} 
                 onChange={e => setPassword(e.target.value)}
                 disabled={loading}

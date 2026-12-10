@@ -133,4 +133,27 @@ postgresDescribe('TripsService assignment on PostgreSQL', () => {
     await expect(service.assignTrip(earlier.id, driverId)).resolves.toMatchObject({ status: 'assigned' });
     await expect(service.assignTrip(later.id, driverId)).resolves.toBeNull();
   });
+
+  it('enforces accepted -> in_progress -> completed for the assigned driver only', async () => {
+    const driverId = randomUUID();
+    const otherDriver = randomUUID();
+    await dataSource.query('INSERT INTO drivers(id) VALUES ($1)', [driverId]);
+    const trip = await dataSource.getRepository(Trip).save({ stationId: randomUUID(), status: 'pending' as any });
+    await service.assignTrip(trip.id, driverId);
+
+    await expect(service.startTrip(trip.id, driverId)).resolves.toBeNull();
+    await service.acceptTrip(trip.id, driverId);
+    await expect(service.completeTrip(trip.id, driverId)).resolves.toBeNull();
+    await expect(service.startTrip(trip.id, otherDriver)).resolves.toBeNull();
+
+    const starts = await Promise.all([service.startTrip(trip.id, driverId), service.startTrip(trip.id, driverId)]);
+    expect(starts.filter(Boolean)).toHaveLength(1);
+    expect((await service.findOne(trip.id))?.startedAt).toBeInstanceOf(Date);
+    await expect(service.findActiveForDriver(driverId)).resolves.toMatchObject({ status: 'in_progress' });
+
+    await expect(service.completeTrip(trip.id, otherDriver)).resolves.toBeNull();
+    await expect(service.completeTrip(trip.id, driverId)).resolves.toMatchObject({ status: 'completed' });
+    await expect(service.startTrip(trip.id, driverId)).resolves.toBeNull();
+    await expect(service.cancelTrip(trip.id)).resolves.toBeNull();
+  });
 });

@@ -6,7 +6,7 @@ import { DriversService } from '../drivers/drivers.service';
 import { TripsService } from '../trips/trips.service';
 import { GeofenceService } from '../geofence/geofence.service';
 import { DriverStatus } from '../drivers/driver.entity';
-import { TripStatus } from '../trips/trip.entity';
+import { DRIVER_ACTIVE_STATUSES, Trip, TripStatus } from '../trips/trip.entity';
 import { JwtService } from '@nestjs/jwt';
 import { UserRole } from '../auth/user.entity';
 import { QueueService } from './queue.service';
@@ -94,7 +94,7 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
         this.trips.findOne(tripId),
         this.trips.findActiveForDriver(driverId),
       ]);
-      if (trip && trip.driverId === driverId && [TripStatus.ASSIGNED, TripStatus.ACCEPTED].includes(trip.status)) {
+      if (trip && trip.driverId === driverId && DRIVER_ACTIVE_STATUSES.includes(trip.status)) {
         await this.queues.ensureReservation(driverId, tripId);
         continue;
       }
@@ -119,7 +119,11 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
   @SubscribeMessage('register') async handleRegister(@MessageBody() data: { driverId: string }, @ConnectedSocket() client: Socket) {
     if (!this.requireDriver(client, data?.driverId)) return;
     const sockets = this.driverSockets.get(data.driverId) ?? new Set<string>(); sockets.add(client.id); this.driverSockets.set(data.driverId, sockets); this.socketDrivers.set(client.id, data.driverId);
-    client.emit('registered', { success: true }); await this.broadcastState();
+    client.emit('registered', { success: true });
+    // Restore an offer or accepted trip after an app restart or reconnect.
+    const active = await this.trips.findActiveForDriver(data.driverId);
+    if (active) client.emit(active.status === TripStatus.IN_PROGRESS ? 'tripStarted' : active.status === TripStatus.ACCEPTED ? 'tripAccepted' : 'tripAssigned', active);
+    await this.broadcastState();
   }
   @SubscribeMessage('updateLocation') async handleUpdateLocation(@MessageBody() data: { driverId: string; latitude: number; longitude: number }, @ConnectedSocket() client: Socket) {
     if (!this.requireDriver(client, data?.driverId)) return;
@@ -133,6 +137,7 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
   @SubscribeMessage('joinQueue') async handleJoinQueue(@MessageBody() data: { driverId: string }, @ConnectedSocket() client: Socket) {
     if (!this.requireDriver(client, data?.driverId)) return;
     try { const d = await this.drivers.findOne(data.driverId); if (!d) return client.emit('error', { message: 'Driver not found' });
+      if (d.isApproved === false) return client.emit('error', { message: 'Hesabınız yönetici onayı bekliyor.' });
       if (!d.stationId || !d.isInsideGeofence || d.status !== DriverStatus.AVAILABLE || await this.trips.findActiveForDriver(d.id)) return client.emit('error', { message: 'Queue join requires an available driver inside their station with no active trip.' });
       const result = await this.queues.join(d.stationId, d.id); client.emit('joinedQueue', result); await this.broadcastState();
     } catch (e) { this.sendFailure(client, e); }
@@ -143,6 +148,8 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
   @SubscribeMessage('changeStatus') async handleChangeStatus(@MessageBody() data: { driverId: string; status: DriverStatus }, @ConnectedSocket() client: Socket) {
     if (!this.requireDriver(client, data?.driverId)) return;
     if (![DriverStatus.AVAILABLE, DriverStatus.OFFLINE].includes(data.status)) return client.emit('error', { message: 'Drivers cannot set this status directly.' });
+    const active = await this.trips.findActiveForDriver(data.driverId);
+    if (active && active.status !== TripStatus.ASSIGNED) return client.emit('error', { message: 'Finish your current trip before changing status.' });
     const previous = await this.drivers.findOne(data.driverId);
     const d = await this.drivers.updateStatus(data.driverId, data.status); if (d) { if (data.status === DriverStatus.OFFLINE) await this.queues.remove(d.id); else if (previous?.status !== DriverStatus.AVAILABLE && d.stationId && d.isInsideGeofence) await this.queues.notifyStationReady(d.stationId); client.emit('statusChanged', { status: d.status }); await this.broadcastState(); }
   }
@@ -154,8 +161,17 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
       await this.broadcastState();
     } catch (e) { this.sendFailure(client, e); }
   }
+  @SubscribeMessage('startTrip') async handleStartTrip(@MessageBody() data: { tripId: string; driverId: string }, @ConnectedSocket() client: Socket) {
+    if (!this.requireDriver(client, data?.driverId)) return;
+    try { const trip = await this.trips.startTrip(data.tripId, data.driverId); if (!trip) return client.emit('error', { message: 'Only your accepted trip can be started.' });
+      client.emit('tripStarted', trip); this.emitExistingTripStatus({ tripId: trip.id, status: trip.status }); await this.broadcastState();
+    } catch (e) { this.sendFailure(client, e); }
+  }
   @SubscribeMessage('completeTrip') async handleCompleteTrip(@MessageBody() data: { tripId: string; driverId: string }, @ConnectedSocket() client: Socket) {
-    if (!this.requireDriver(client, data?.driverId)) return; const trip = await this.trips.completeTrip(data.tripId, data.driverId); if (trip) { await this.queues.releaseReservation(data.driverId, trip.id, trip.stationId, false); await this.drivers.updateStatus(data.driverId, DriverStatus.AVAILABLE); client.emit('tripCompleted', trip); this.emitExistingTripStatus({ tripId: trip.id, status: trip.status }); await this.broadcastState(); }
+    if (!this.requireDriver(client, data?.driverId)) return;
+    try { const trip = await this.trips.completeTrip(data.tripId, data.driverId); if (!trip) return client.emit('error', { message: 'Only your trip in progress can be completed.' });
+      await this.queues.releaseReservation(data.driverId, trip.id, trip.stationId, false); await this.drivers.updateStatus(data.driverId, DriverStatus.AVAILABLE); client.emit('tripCompleted', trip); this.emitExistingTripStatus({ tripId: trip.id, status: trip.status }); await this.broadcastState();
+    } catch (e) { this.sendFailure(client, e); }
   }
   @SubscribeMessage('getState') async handleGetState(@ConnectedSocket() client: Socket) {
     if ((client.data.user as { role?: UserRole } | undefined)?.role === UserRole.PASSENGER) {
@@ -172,10 +188,22 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
     if (!this.requireAdmin(client)) return; const trip = await this.trips.createTrip(data); await this.dispatchPendingTripsForStation(trip.stationId); client.emit('admin:tripCreated', trip); await this.broadcastState();
   }
   @SubscribeMessage('admin:manualAssign') async handleManualAssign(@MessageBody() data: { tripId: string; driverId: string }, @ConnectedSocket() client: Socket) {
-    if (!this.requireAdmin(client)) return; const trip = await this.trips.findOne(data.tripId); const d = await this.drivers.findOne(data.driverId); if (!trip || !d || d.status !== DriverStatus.AVAILABLE || !d.isInsideGeofence || d.stationId !== trip.stationId || await this.trips.findActiveForDriver(d.id)) return client.emit('error', { message: 'Driver is not eligible.' });
+    if (!this.requireAdmin(client)) return; const trip = await this.trips.findOne(data.tripId); const d = await this.drivers.findOne(data.driverId); if (!trip || !d || d.isApproved === false || d.status !== DriverStatus.AVAILABLE || !d.isInsideGeofence || d.stationId !== trip.stationId || await this.trips.findActiveForDriver(d.id)) return client.emit('error', { message: 'Driver is not eligible.' });
     const reserved = await this.redis.hsetnx('queue:reservations', d.id, trip.id); if (!reserved) return client.emit('error', { message: 'Driver already has an assignment.' }); await this.queues.remove(d.id); const assigned = await this.trips.assignTrip(trip.id, d.id); if (assigned) { this.emitDriver(d.id, 'tripAssigned', assigned); client.emit('admin:assigned', assigned); } else await this.queues.releaseReservation(d.id, trip.id, trip.stationId, true);
   }
-  @SubscribeMessage('admin:cancelTrip') async handleCancel(@MessageBody() data: { tripId: string }, @ConnectedSocket() client: Socket) { if (!this.requireAdmin(client)) return; const t = await this.trips.cancelTrip(data.tripId); if (t) { if (t.driverId) { await this.queues.releaseReservation(t.driverId, t.id, t.stationId, true); this.emitDriver(t.driverId, 'tripCancelled', { tripId: t.id }); } this.emitExistingTripStatus({ tripId: t.id, status: t.status }); await this.broadcastState(); client.emit('admin:tripCancelled', { success: true }); } }
+  @SubscribeMessage('admin:cancelTrip') async handleCancel(@MessageBody() data: { tripId: string }, @ConnectedSocket() client: Socket) {
+    if (!this.requireAdmin(client)) return;
+    const t = await this.trips.cancelTrip(data.tripId); if (!t) return client.emit('error', { message: 'Trip can no longer be cancelled.' });
+    await this.releaseCancelledTrip(t); client.emit('admin:tripCancelled', { success: true });
+  }
+  /** Frees the driver and notifies clients after a trip was cancelled. */
+  async releaseCancelledTrip(t: Trip) {
+    if (t.driverId) {
+      if ((await this.drivers.findOne(t.driverId))?.status === DriverStatus.BUSY) await this.drivers.updateStatus(t.driverId, DriverStatus.AVAILABLE);
+      await this.queues.releaseReservation(t.driverId, t.id, t.stationId, true); this.emitDriver(t.driverId, 'tripCancelled', { tripId: t.id });
+    }
+    this.emitExistingTripStatus({ tripId: t.id, status: t.status }); await this.broadcastState();
+  }
   @SubscribeMessage('admin:forceOffline') async handleForceOffline(@MessageBody() data: { driverId: string }, @ConnectedSocket() client: Socket) { if (!this.requireAdmin(client)) return; const d = await this.drivers.updateStatus(data.driverId, DriverStatus.OFFLINE); if (d) { await this.queues.remove(d.id); this.emitDriver(d.id, 'admin:kicked', { message: 'Set offline by administrator.' }); await this.broadcastState(); client.emit('admin:forcedOffline', { success: true }); } }
 
   async evictDriver(driverId: string) { await this.queues.remove(driverId); this.emitDriver(driverId, 'geofenceWarning', { message: 'Removed from queue.', type: 'removed' }); await this.broadcastState(); }
@@ -221,7 +249,7 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
         throw error;
       }
       const activeTrip = await this.trips.findActiveForDriver(id);
-      if (!d || d.stationId !== stationId || !d.isInsideGeofence || d.status !== DriverStatus.AVAILABLE || heartbeat !== 1 || activeTrip || (skip && id === skip)) { await this.queues.releaseReservation(id, tripId, stationId, false); continue; }
+      if (!d || d.isApproved === false || d.stationId !== stationId || !d.isInsideGeofence || d.status !== DriverStatus.AVAILABLE || heartbeat !== 1 || activeTrip || (skip && id === skip)) { await this.queues.releaseReservation(id, tripId, stationId, false); continue; }
       let trip;
       try {
         trip = await this.trips.assignTrip(tripId, id);
@@ -250,7 +278,7 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
     const unassigned = await this.trips.unassignTrip(tripId, driverId);
     if (!unassigned) {
       const current = await this.trips.findOne(tripId);
-      if (current?.driverId === driverId && [TripStatus.ASSIGNED, TripStatus.ACCEPTED].includes(current.status)) {
+      if (current?.driverId === driverId && DRIVER_ACTIVE_STATUSES.includes(current.status)) {
         await this.queues.ensureReservation(driverId, tripId);
       }
       return;

@@ -64,6 +64,7 @@ export class AuthService {
       licensePlate: data.licensePlate,
       stationId: data.stationId,
       status: 'available' as any,
+      isApproved: false,
     });
 
     const passwordHash = await bcrypt.hash(data.password, 10);

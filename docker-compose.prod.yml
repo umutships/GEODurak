@@ -31,13 +31,13 @@ services:
     environment:
       - DB_HOST=db
       - DB_PORT=5432
-      - DB_USER=${DB_USER:-umut}
-      - DB_PASS=${DB_PASS:-durak123}
+      - DB_USER=${DB_USER:?DB_USER must be set}
+      - DB_PASS=${DB_PASS:?DB_PASS must be set}
       - DB_NAME=${DB_NAME:-geodurak_db}
       - DB_SYNC=false
       - REDIS_HOST=redis
       - REDIS_PORT=6379
-      - JWT_SECRET=${JWT_SECRET:-super-secret-key}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET must be set}
       - PORT=3000
     ports:
       - "3000:3000"

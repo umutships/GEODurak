@@ -23,6 +23,23 @@ export class DriversService {
     return this.driversRepository.findOne({ where: { id } });
   }
 
+  /**
+   * Positions of approved, available drivers near a point, for the passenger map.
+   * No identity is returned and coordinates are rounded (~100 m) so a driver cannot be tracked.
+   */
+  async findNearbyAvailable(latitude: number, longitude: number, radiusMeters = 3000, limit = 15): Promise<{ latitude: number; longitude: number }[]> {
+    const rows: { lat: number; lng: number }[] = await this.driversRepository.query(
+      `SELECT ST_Y(location::geometry) AS lat, ST_X(location::geometry) AS lng
+         FROM drivers
+        WHERE status = 'available' AND "isApproved" = true AND location IS NOT NULL
+          AND ST_DWithin(location::geography, ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography, $3)
+        ORDER BY location::geography <-> ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography
+        LIMIT $4`,
+      [latitude, longitude, radiusMeters, limit],
+    );
+    return rows.map((row) => ({ latitude: Math.round(Number(row.lat) * 1000) / 1000, longitude: Math.round(Number(row.lng) * 1000) / 1000 }));
+  }
+
   async findByPhone(phone: string): Promise<Driver | null> {
     return this.driversRepository.findOne({ where: { phone } });
   }
@@ -94,8 +111,14 @@ export class DriversService {
       .where('"isInsideGeofence" = false')
       .andWhere('"lastGeofenceExitAt" IS NOT NULL')
       .andWhere('"lastGeofenceExitAt" <= :cutoff', { cutoff })
-      .andWhere('driver.status != :offline', { offline: DriverStatus.OFFLINE })
+      // Busy drivers are expected to leave the station while on a trip.
+      .andWhere('driver.status = :available', { available: DriverStatus.AVAILABLE })
       .getMany();
+  }
+
+  async approve(id: string): Promise<boolean> {
+    const result = await this.driversRepository.update(id, { isApproved: true });
+    return !!result.affected;
   }
 
   async remove(id: string): Promise<{ deleted: boolean }> {

@@ -1,5 +1,4 @@
-git add .
-git commit -m "Mobile ve Backend klasörleri tek bir çatıda birleşti"# Logs
+# Logs
 logs
 *.log
 npm-debug.log*

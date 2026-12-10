@@ -89,7 +89,7 @@ describe('AuthService passenger and driver registration', () => {
     const user = await repository.findOne({ where: { phone: '05557654321' } });
 
     expect(user?.role).toBe(UserRole.DRIVER);
-    expect(createDriver).toHaveBeenCalledWith(expect.objectContaining({ licensePlate: '34 ABC 123' }));
+    expect(createDriver).toHaveBeenCalledWith(expect.objectContaining({ licensePlate: '34 ABC 123', isApproved: false }));
     expect(result.role).toBe(UserRole.DRIVER);
   });
 

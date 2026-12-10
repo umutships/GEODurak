@@ -57,3 +57,10 @@ android/app/src/main/assets/
 
 # Explicitly keep the local demo credential file out of Git.
 /backend/.env.demo
+
+# Local tooling folders, backups and database dumps
+.agents/
+.codex/
+*.dump
+*.bak
+*.before-*

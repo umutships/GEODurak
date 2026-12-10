@@ -1,39 +1,28 @@
 import React, { useEffect, useState } from 'react';
-import { View, ActivityIndicator } from 'react-native';
+import { View, ActivityIndicator, StatusBar } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import LoginScreen from './screens/LoginScreen';
 import RegisterScreen from './screens/RegisterScreen';
 import DriverScreen from './screens/DriverScreen';
 import AdminScreen from './screens/AdminScreen';
-import API_URL from './config';
+import PassengerScreen from './screens/PassengerScreen';
+import { refreshSession, saveTokens, clearTokens, onSessionExpired } from './src/services/session';
 
 export default function App() {
   const [user, setUser] = useState(null); // { role, accessToken }
   const [authLoading, setAuthLoading] = useState(true);
   const [authView, setAuthView] = useState('login'); // 'login' or 'register'
+  const [registerRole, setRegisterRole] = useState('driver');
 
   useEffect(() => {
+    onSessionExpired(() => { setUser(null); setAuthView('login'); });
     checkToken();
   }, []);
 
   const checkToken = async () => {
     try {
-      const refreshToken = await AsyncStorage.getItem('refreshToken');
-      if (refreshToken) {
-        const res = await fetch(`${API_URL}/auth/refresh`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ refreshToken })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          await AsyncStorage.setItem('accessToken', data.accessToken);
-          await AsyncStorage.setItem('refreshToken', data.refreshToken);
-          setUser({ role: data.role, accessToken: data.accessToken, refreshToken: data.refreshToken, userId: data.userId });
-        } else {
-          await AsyncStorage.multiRemove(['accessToken', 'refreshToken']);
-        }
-      }
+      const data = await refreshSession();
+      if (data) setUser({ role: data.role, accessToken: data.accessToken, userId: data.userId });
     } catch (e) {
       console.log('Token check error', e);
     } finally {
@@ -42,35 +31,42 @@ export default function App() {
   };
 
   const handleLogin = async (data) => {
-    await AsyncStorage.setItem('accessToken', data.accessToken);
-    await AsyncStorage.setItem('refreshToken', data.refreshToken);
-    setUser({ role: data.role, accessToken: data.accessToken, refreshToken: data.refreshToken, userId: data.userId });
+    await saveTokens(data);
+    setUser({ role: data.role, accessToken: data.accessToken, userId: data.userId });
   };
 
   const handleLogout = async () => {
-    await AsyncStorage.multiRemove(['accessToken', 'refreshToken']);
+    await clearTokens();
     setUser(null);
     setAuthView('login');
   };
 
   if (authLoading) {
     return (
-      <View style={{ flex: 1, backgroundColor: '#1a1a2e', justifyContent: 'center', alignItems: 'center' }}>
-        <ActivityIndicator size="large" color="#FFC107" />
+      <View style={{ flex: 1, backgroundColor: '#F4F6FB', justifyContent: 'center', alignItems: 'center' }}>
+        <ActivityIndicator size="large" color="#14285A" />
       </View>
     );
   }
 
   if (!user) {
-    if (authView === 'register') {
-      return <RegisterScreen onLogin={handleLogin} onBackToLogin={() => setAuthView('login')} />;
-    }
-    return <LoginScreen onLogin={handleLogin} onRegister={() => setAuthView('register')} />;
+    return (
+      <>
+        <StatusBar barStyle="dark-content" backgroundColor="#F4F6FB" />
+        {authView === 'register'
+          ? <RegisterScreen role={registerRole} onLogin={handleLogin} onBackToLogin={() => setAuthView('login')} />
+          : <LoginScreen onLogin={handleLogin} onRegister={(role) => { setRegisterRole(role); setAuthView('register'); }} />}
+      </>
+    );
   }
 
   if (user.role === 'admin') {
-    return <AdminScreen onLogout={handleLogout} token={user.accessToken} />;
+    return <AdminScreen onLogout={handleLogout} />;
   }
 
-  return <DriverScreen onLogout={handleLogout} token={user.accessToken} userId={user.userId} />;
+  if (user.role === 'passenger') {
+    return <PassengerScreen onLogout={handleLogout} />;
+  }
+
+  return <DriverScreen onLogout={handleLogout} userId={user.userId} />;
 }

@@ -1,7 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { Trip, TripStatus } from './trip.entity';
+import { DRIVER_ACTIVE_STATUSES, Trip, TripStatus } from './trip.entity';
 import { DriversService } from '../drivers/drivers.service';
 
 @Injectable()
@@ -53,13 +53,13 @@ export class TripsService {
   }
 
   async findActiveTrips(): Promise<Trip[]> {
-    return this.tripsRepo.find({ where: { status: In([TripStatus.ASSIGNED, TripStatus.ACCEPTED]) } });
+    return this.tripsRepo.find({ where: { status: In(DRIVER_ACTIVE_STATUSES) } });
   }
 
   async findActiveForDriver(driverId: string): Promise<Trip | null> {
     return this.tripsRepo.createQueryBuilder('trip')
       .where('trip."driverId" = :driverId', { driverId })
-      .andWhere('trip.status IN (:...statuses)', { statuses: [TripStatus.ASSIGNED, TripStatus.ACCEPTED] })
+      .andWhere('trip.status IN (:...statuses)', { statuses: DRIVER_ACTIVE_STATUSES })
       .getOne();
   }
 
@@ -102,7 +102,7 @@ export class TripsService {
           tripId,
           driverId,
           status: TripStatus.PENDING,
-          activeStatuses: [TripStatus.ASSIGNED, TripStatus.ACCEPTED],
+          activeStatuses: DRIVER_ACTIVE_STATUSES,
         })
         .execute();
       if (!result.affected) return null;
@@ -132,6 +132,17 @@ export class TripsService {
     return this.tripsRepo.findOne({ where: { id: tripId } });
   }
 
+  /** Atomic: only the assigned driver, and only from accepted. */
+  async startTrip(tripId: string, driverId: string): Promise<Trip | null> {
+    const result = await this.tripsRepo.createQueryBuilder()
+      .update(Trip)
+      .set({ status: TripStatus.IN_PROGRESS, startedAt: new Date() })
+      .where('id = :tripId AND "driverId" = :driverId AND status = :status', { tripId, driverId, status: TripStatus.ACCEPTED })
+      .execute();
+    if (!result.affected) return null;
+    return this.tripsRepo.findOne({ where: { id: tripId } });
+  }
+
   async completeTrip(tripId: string, driverId: string): Promise<Trip | null> {
     const result = await this.tripsRepo.createQueryBuilder()
       .update(Trip)
@@ -139,21 +150,37 @@ export class TripsService {
       status: TripStatus.COMPLETED,
       completedAt: new Date(),
       })
-      .where('id = :tripId AND "driverId" = :driverId AND status = :status', { tripId, driverId, status: TripStatus.ACCEPTED })
+      .where('id = :tripId AND "driverId" = :driverId AND status = :status', { tripId, driverId, status: TripStatus.IN_PROGRESS })
       .execute();
     if (!result.affected) return null;
     return this.tripsRepo.findOne({ where: { id: tripId } });
   }
 
   async cancelTrip(tripId: string): Promise<Trip | null> {
-    await this.tripsRepo.createQueryBuilder()
+    const result = await this.tripsRepo.createQueryBuilder()
       .update(Trip)
       .set({ status: TripStatus.CANCELLED })
       .where('id = :tripId AND status IN (:...statuses)', {
         tripId,
+        statuses: [TripStatus.PENDING, ...DRIVER_ACTIVE_STATUSES],
+      })
+      .execute();
+    if (!result.affected) return null;
+    return this.tripsRepo.findOne({ where: { id: tripId } });
+  }
+
+  /** A passenger may cancel their own trip until the ride has started. */
+  async cancelPassengerTrip(passengerId: string, tripId: string): Promise<Trip | null> {
+    const result = await this.tripsRepo.createQueryBuilder()
+      .update(Trip)
+      .set({ status: TripStatus.CANCELLED })
+      .where('id = :tripId AND "passengerId" = :passengerId AND status IN (:...statuses)', {
+        tripId,
+        passengerId,
         statuses: [TripStatus.PENDING, TripStatus.ASSIGNED, TripStatus.ACCEPTED],
       })
       .execute();
+    if (!result.affected) return null;
     return this.tripsRepo.findOne({ where: { id: tripId } });
   }
 

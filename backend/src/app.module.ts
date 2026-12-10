@@ -12,6 +12,7 @@ import { AdminModule } from './admin/admin.module';
 import { AuthModule } from './auth/auth.module';
 import { PassengerTripsModule } from './trips/passenger-trips.module';
 import { RedisModule } from './redis/redis.module';
+import { GeocodeModule } from './geocode/geocode.module';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { validateEnvironment } from './config/environment';
 
@@ -46,6 +47,7 @@ import { validateEnvironment } from './config/environment';
     AdminModule,
     AuthModule,
     PassengerTripsModule,
+    GeocodeModule,
   ],
   controllers: [AppController],
   providers: [AppService],

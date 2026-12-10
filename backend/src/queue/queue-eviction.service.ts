@@ -17,11 +17,13 @@ export class QueueEvictionService implements OnModuleInit {
 
   async onModuleInit() {
     try {
-      // Enable keyspace events for expirations
-      await this.subscriber.subscribe('__keyevent@0__:expired');
+      // Redis must be configured with notify-keyspace-events Ex. The channel
+      // name carries the logical database (the demo environment uses DB 1).
+      const expiredChannel = `__keyevent@${Number(this.subscriber.options?.db ?? 0)}__:expired`;
+      await this.subscriber.subscribe(expiredChannel);
 
       this.subscriber.on('message', (channel, message) => {
-        if (channel === '__keyevent@0__:expired' && message.startsWith('heartbeat:')) {
+        if (channel === expiredChannel && message.startsWith('heartbeat:')) {
           const driverId = message.split(':')[1];
           this.logger.warn(`Heartbeat expired for driver ${driverId}. Evicting from queue.`);
           this.queueGateway.evictDriver(driverId);
