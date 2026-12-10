@@ -3,10 +3,16 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
+import { createHash, randomBytes } from 'crypto';
 import { User, UserRole } from './user.entity';
 import { DriversService } from '../drivers/drivers.service';
 
 const PUBLIC_DEMO_PHONES = new Set(['05001234567', '05009876543']);
+
+const tokenIssuer = () =>
+  `geodurak:${process.env.DB_NAME}:jwt-v${process.env.JWT_SECRET_VERSION ?? '1'}`;
+const refreshTokenDigest = (token: string) =>
+  createHash('sha256').update(token).digest('hex');
 
 export interface DriverRegistrationInput {
   phone: string;
@@ -106,13 +112,12 @@ export class AuthService {
   }
 
   async login(user: any) {
-    const payload = { phone: user.phone, sub: user.id, role: user.role, tokenUse: 'access' };
-    const issuer = `geodurak:${process.env.DB_NAME}`;
+    const payload = { phone: user.phone, sub: user.id, role: user.role, tokenUse: 'access', jti: randomBytes(16).toString('hex') };
+    const issuer = tokenIssuer();
     const accessToken = this.jwtService.sign(payload, { expiresIn: '15m', issuer });
-    const refreshToken = this.jwtService.sign({ ...payload, tokenUse: 'refresh' }, { expiresIn: '7d', issuer });
+    const refreshToken = this.jwtService.sign({ ...payload, tokenUse: 'refresh', jti: randomBytes(16).toString('hex') }, { expiresIn: '7d', issuer });
 
-    // Store refresh token in db
-    await this.usersRepository.update(user.id, { refreshToken });
+    await this.usersRepository.update(user.id, { refreshToken: refreshTokenDigest(refreshToken) });
 
     let userIdStr = user.id;
     if (user.role === UserRole.DRIVER) {
@@ -132,22 +137,23 @@ export class AuthService {
 
   async refresh(refreshToken: string) {
     try {
-      const payload = this.jwtService.verify(refreshToken, { issuer: `geodurak:${process.env.DB_NAME}` });
+      const payload = this.jwtService.verify(refreshToken, { issuer: tokenIssuer() });
       if (payload.tokenUse !== 'refresh') throw new UnauthorizedException('Invalid refresh token');
       const user = await this.usersRepository.findOne({ where: { id: payload.sub } });
-      
-      if (!user || user.refreshToken !== refreshToken) {
+      const suppliedDigest = refreshTokenDigest(refreshToken);
+
+      if (!user || user.refreshToken !== suppliedDigest) {
         throw new UnauthorizedException('Invalid refresh token');
       }
 
       // Rotate both tokens so a refresh token can only be used once.
-      const newPayload = { phone: user.phone, sub: user.id, role: user.role, tokenUse: 'access' };
-      const issuer = `geodurak:${process.env.DB_NAME}`;
+      const newPayload = { phone: user.phone, sub: user.id, role: user.role, tokenUse: 'access', jti: randomBytes(16).toString('hex') };
+      const issuer = tokenIssuer();
       const accessToken = this.jwtService.sign(newPayload, { expiresIn: '15m', issuer });
-      const rotatedRefreshToken = this.jwtService.sign({ ...newPayload, tokenUse: 'refresh' }, { expiresIn: '7d', issuer });
+      const rotatedRefreshToken = this.jwtService.sign({ ...newPayload, tokenUse: 'refresh', jti: randomBytes(16).toString('hex') }, { expiresIn: '7d', issuer });
       const rotation = await this.usersRepository.update(
-        { id: user.id, refreshToken },
-        { refreshToken: rotatedRefreshToken },
+        { id: user.id, refreshToken: suppliedDigest },
+        { refreshToken: refreshTokenDigest(rotatedRefreshToken) },
       );
       if (!rotation.affected) throw new UnauthorizedException('Invalid refresh token');
       return { accessToken, refreshToken: rotatedRefreshToken, role: user.role, userId: user.id };
@@ -163,7 +169,7 @@ export class AuthService {
   async getProfile(userId: string): Promise<Pick<User, 'id' | 'phone' | 'role' | 'name'>> {
     const user = await this.usersRepository.findOne({
       where: { id: userId },
-      select: ['id', 'phone', 'role', 'name'],
+      select: { id: true, phone: true, role: true, name: true },
     });
     if (!user) throw new NotFoundException('User not found.');
     return { id: user.id, phone: user.phone, role: user.role, name: user.name };

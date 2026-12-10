@@ -40,6 +40,24 @@ describe('QueueGateway role boundaries', () => {
     expect(client.emit).toHaveBeenCalledWith('error', { message: 'Passenger sockets cannot access driver state.' });
   });
 
+  it('rejects unapproved driver state and location actions', async () => {
+    const drivers = {
+      findOne: jest.fn().mockResolvedValue({ id: 'driver-1', isApproved: false }),
+      updateLocation: jest.fn(),
+    };
+    const scopedGateway = new QueueGateway(drivers as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const client = {
+      data: { user: { sub: 'driver-1', role: UserRole.DRIVER } },
+      emit: jest.fn(),
+    } as unknown as Socket;
+
+    await scopedGateway.handleGetState(client);
+    await scopedGateway.handleUpdateLocation({ driverId: 'driver-1', latitude: 41, longitude: 29 }, client);
+
+    expect(client.emit).toHaveBeenCalledWith('error', { message: 'Hesabınız yönetici onayı bekliyor.' });
+    expect(drivers.updateLocation).not.toHaveBeenCalled();
+  });
+
   it('limits a driver snapshot to that driver\'s station', async () => {
     const drivers = {
       getAllWithCoordinates: jest.fn().mockResolvedValue([

@@ -117,4 +117,18 @@ describe('AuthService passenger and driver registration', () => {
     expect(profile).not.toHaveProperty('passwordHash');
     expect(profile).not.toHaveProperty('refreshToken');
   });
+
+  it('stores only a refresh-token digest and rejects reuse after rotation', async () => {
+    const login = await service.registerPassenger({
+      phone: '05550000003', password: 'secure-passphrase', name: 'Refresh User',
+    });
+    const user = await repository.findOne({ where: { phone: '05550000003' } });
+
+    expect(user?.refreshToken).toHaveLength(64);
+    expect(user?.refreshToken).not.toBe(login.refreshToken);
+
+    const rotated = await service.refresh(login.refreshToken);
+    expect(rotated.refreshToken).not.toBe(login.refreshToken);
+    await expect(service.refresh(login.refreshToken)).rejects.toBeInstanceOf(UnauthorizedException);
+  });
 });

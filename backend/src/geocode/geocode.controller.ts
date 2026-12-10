@@ -2,9 +2,11 @@ import { BadRequestException, Controller, Get, Query, UseGuards } from '@nestjs/
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PassengerGuard } from '../auth/passenger.guard';
 import { GeocodeService } from './geocode.service';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 
 @Controller('geocode')
-@UseGuards(JwtAuthGuard, PassengerGuard)
+@UseGuards(JwtAuthGuard, PassengerGuard, ThrottlerGuard)
+@Throttle({ default: { limit: 30, ttl: 60_000 } })
 export class GeocodeController {
   constructor(private readonly geocoder: GeocodeService) {}
 

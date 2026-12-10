@@ -121,10 +121,11 @@ npm install
 npm run install:all
 
 # 2. PostgreSQL ve Redis (Docker kullanıyorsanız)
-POSTGRES_PASSWORD='yerel-bir-parola' npm run docker:up
+POSTGRES_PASSWORD='yerel-db-parolası' REDIS_PASSWORD='yerel-redis-parolası' npm run docker:up
 
 # 3. Ortam dosyası
 cp backend/.env.example backend/.env     # değerleri doldurun, JWT_SECRET en az 32 karakter
+# backend/.env içindeki REDIS_PASSWORD değeri Compose'taki REDIS_PASSWORD ile aynı olmalı
 
 # 4. Veritabanı uzantıları (bir kez, yönetici yetkisiyle) ve migration'lar
 psql -d VERITABANI_ADI -c 'CREATE EXTENSION IF NOT EXISTS postgis; CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'
@@ -187,6 +188,7 @@ EXPO_PUBLIC_DEMO_MODE=true EXPO_PUBLIC_API_URL=http://localhost:3000 npx expo st
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_NAME` | backend | PostgreSQL bağlantısı |
 | `DB_SYNC` | backend | `false` kalmalı; şema migration ile yönetilir |
 | `JWT_SECRET` | backend | İmza anahtarı, en az 32 karakter rastgele değer |
+| `JWT_SECRET_VERSION` | backend | JWT anahtarı değiştiğinde artırılmalı; eski erişim/yenileme tokenları geçersiz olur |
 | `REDIS_URL` veya `REDIS_HOST`, `REDIS_PORT`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_DB` | backend | Redis bağlantısı |
 | `PORT`, `CORS_ORIGIN` | backend | HTTP portu ve izin verilen tarayıcı kaynağı |
 | `DEMO_MODE`, `DEMO_ADMIN_PASSWORD`, `DEMO_DRIVER_PASSWORD` | backend | Yalnızca yerel demo tohum verisi için |
@@ -197,6 +199,39 @@ EXPO_PUBLIC_DEMO_MODE=true EXPO_PUBLIC_API_URL=http://localhost:3000 npx expo st
 | `EXPO_PUBLIC_DEMO_MODE` | mobil | `true` ise demo konum butonları görünür |
 
 Gerçek `.env` dosyaları asla Git'e eklenmemelidir.
+
+Geliştirme Compose dosyası PostgreSQL ve Redis portlarını yalnızca `127.0.0.1` üzerinden açar. Docker dışından erişilemezler; backend'i Docker ağı yerine host üzerinde çalıştırıyorsanız `localhost` üzerinden bağlanabilirsiniz.
+
+### Üretimde HTTPS/TLS
+
+Alan adınızı DNS'de sunucuya işaret edin, 80 ve 443 portlarının erişilebilir olduğunu doğrulayın. Kök `.env.example` dosyasını `.env` olarak kopyalayıp `DOMAIN`, `CORS_ORIGIN` ve gizli değerleri doldurun:
+
+```bash
+cp .env.example .env
+# .env içindeki alan adını, parolaları ve JWT secret değerini değiştirin
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+`Caddyfile` HTTPS sertifikasını otomatik alır ve `backend:3000` servisine ters vekil yapar. PostgreSQL ve Redis yalnızca Compose network'ünde kalır; backend de doğrudan host portuyla yayınlanmaz. Mobil istemciler `https://${DOMAIN}` adresini `EXPO_PUBLIC_API_URL` olarak kullanmalıdır.
+
+Production PostgreSQL yedeğini migration veya sır rotasyonundan önce alın:
+
+```bash
+POSTGRES_USER=geodurak DB_NAME=geodurak_db ./scripts/backup-production.sh
+```
+
+### Sır rotasyonu
+
+JWT anahtarını veya oturumları iptal ederken yeni bir `JWT_SECRET` oluşturun, `JWT_SECRET_VERSION` değerini artırın ve uygulamayı yeniden başlatın. Etkilenen kullanıcılar tekrar giriş yapmak zorunda kalır.
+
+DB parolasını PostgreSQL kullanıcı hesabında önce değiştirin; ardından `DB_PASS` ve Compose ortam değerini güncelleyin. Eski `umut`, `durak123`, `super-secret-key` ve `super-secret-geodurak-key` değerleri üretimde açıkça reddedilir.
+
+Oturumları veritabanında hemen iptal etmek için `1796605600000-RevokeLegacySessions` migration'ını çalıştırın:
+
+```bash
+cd backend
+npm run migration:run
+```
 
 ## Testler
 

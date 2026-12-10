@@ -15,9 +15,12 @@ import { RedisModule } from './redis/redis.module';
 import { GeocodeModule } from './geocode/geocode.module';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { validateEnvironment } from './config/environment';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { DevGeofenceModule } from './geofence/dev.geofence.module';
 
 @Module({
   imports: [
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: process.env.ENV_FILE ?? '.env',
@@ -48,6 +51,9 @@ import { validateEnvironment } from './config/environment';
     AuthModule,
     PassengerTripsModule,
     GeocodeModule,
+    ...(process.env.NODE_ENV !== 'production' && process.env.TEST_MODE === 'true'
+      ? [DevGeofenceModule]
+      : []),
   ],
   controllers: [AppController],
   providers: [AppService],

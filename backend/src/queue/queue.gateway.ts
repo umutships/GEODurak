@@ -11,10 +11,17 @@ import { JwtService } from '@nestjs/jwt';
 import { UserRole } from '../auth/user.entity';
 import { QueueService } from './queue.service';
 import { Interval } from '@nestjs/schedule';
+import { getAllowedOrigins } from '../config/cors';
 
 const TRIP_ACCEPT_TIMEOUT = 30000;
 const STALE_RESERVATION_GRACE = 60000;
-@WebSocketGateway({ cors: true })
+
+@WebSocketGateway({
+  cors: {
+    origin: getAllowedOrigins(),
+    methods: ['GET', 'POST'],
+  },
+})
 export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
   @WebSocketServer() server: Server;
   private driverSockets = new Map<string, Set<string>>();
@@ -127,7 +134,8 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
   }
   @SubscribeMessage('updateLocation') async handleUpdateLocation(@MessageBody() data: { driverId: string; latitude: number; longitude: number }, @ConnectedSocket() client: Socket) {
     if (!this.requireDriver(client, data?.driverId)) return;
-    try { const previous = await this.drivers.findOne(data.driverId); const d = await this.drivers.updateLocation(data.driverId, data.latitude, data.longitude); if (!d) return client.emit('error', { message: 'Driver not found' });
+    try { const previous = await this.drivers.findOne(data.driverId); if (!previous?.isApproved) return client.emit('error', { message: 'Hesabınız yönetici onayı bekliyor.' });
+      const d = await this.drivers.updateLocation(data.driverId, data.latitude, data.longitude); if (!d) return client.emit('error', { message: 'Driver not found' });
       const pos = d.stationId ? await this.queues.position(d.stationId, d.id) : 0;
       if (!d.isInsideGeofence && pos) client.emit('geofenceWarning', { message: 'You are leaving station boundary.', type: 'warning' });
       if (d.stationId && d.isInsideGeofence && d.status === DriverStatus.AVAILABLE && (!previous?.isInsideGeofence || previous.status !== DriverStatus.AVAILABLE)) await this.queues.notifyStationReady(d.stationId);
@@ -147,6 +155,8 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
   }
   @SubscribeMessage('changeStatus') async handleChangeStatus(@MessageBody() data: { driverId: string; status: DriverStatus }, @ConnectedSocket() client: Socket) {
     if (!this.requireDriver(client, data?.driverId)) return;
+    const driver = await this.drivers.findOne(data.driverId);
+    if (!driver?.isApproved) return client.emit('error', { message: 'Hesabınız yönetici onayı bekliyor.' });
     if (![DriverStatus.AVAILABLE, DriverStatus.OFFLINE].includes(data.status)) return client.emit('error', { message: 'Drivers cannot set this status directly.' });
     const active = await this.trips.findActiveForDriver(data.driverId);
     if (active && active.status !== TripStatus.ASSIGNED) return client.emit('error', { message: 'Finish your current trip before changing status.' });
@@ -176,6 +186,11 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
   @SubscribeMessage('getState') async handleGetState(@ConnectedSocket() client: Socket) {
     if ((client.data.user as { role?: UserRole } | undefined)?.role === UserRole.PASSENGER) {
       return client.emit('error', { message: 'Passenger sockets cannot access driver state.' });
+    }
+    if ((client.data.user as { role?: UserRole } | undefined)?.role === UserRole.DRIVER) {
+      const userId = (client.data.user as { sub?: string }).sub;
+      const driver = userId ? await this.drivers.findOne(userId) : null;
+      if (!driver?.isApproved) return client.emit('error', { message: 'Hesabınız yönetici onayı bekliyor.' });
     }
     await this.sendState(client);
   }
@@ -291,7 +306,7 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
   private requireAdmin(client: Socket) { if ((client.data.user as { role?: UserRole } | undefined)?.role === UserRole.ADMIN) return true; client.emit('error', { message: 'Administrator access required.' }); return false; }
   private async sendState(client: Socket) {
     const user = client.data.user as { sub?: string; role?: UserRole };
-    const allDrivers = await this.drivers.getAllWithCoordinates();
+    const allDrivers = (await this.drivers.getAllWithCoordinates()).filter((driver: any) => driver.isApproved !== false);
     if (user.role === UserRole.ADMIN) {
       const stationIds = [...new Set(allDrivers.map((d: any) => d.stationId).filter(Boolean))];
       const queue: Record<string, string[]> = {};
@@ -307,7 +322,7 @@ export class QueueGateway implements OnGatewayDisconnect, OnGatewayInit {
     });
   }
   private async broadcastState() {
-    const drivers = await this.drivers.getAllWithCoordinates();
+    const drivers = (await this.drivers.getAllWithCoordinates()).filter((driver: any) => driver.isApproved !== false);
     const stationIds = [...new Set(drivers.map((d: any) => d.stationId).filter(Boolean))];
     const queues: Record<string, string[]> = {};
     for (const sid of stationIds) queues[sid] = await this.queues.list(sid);

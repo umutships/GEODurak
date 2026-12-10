@@ -19,7 +19,10 @@ import { PassengerGuard } from './passenger.guard';
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
         secret: config.getOrThrow<string>('JWT_SECRET'),
-        signOptions: { expiresIn: '15m', issuer: `geodurak:${config.getOrThrow<string>('DB_NAME')}` },
+        signOptions: {
+          expiresIn: '15m',
+          issuer: `geodurak:${config.getOrThrow<string>('DB_NAME')}:jwt-v${config.get<string>('JWT_SECRET_VERSION', '1')}`,
+        },
       }),
     }),
     DriversModule,

@@ -130,7 +130,7 @@ export class DriversService {
     return this.driversRepository.query(`
       SELECT 
         id, name, "licensePlate", status,
-        "isInsideGeofence", "joinedQueueAt", "stationId",
+        "isInsideGeofence", "joinedQueueAt", "stationId", "isApproved",
         ST_X(location::geometry) as longitude,
         ST_Y(location::geometry) as latitude
       FROM drivers

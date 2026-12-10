@@ -1,4 +1,5 @@
 import { Controller, Post, Body, UnauthorizedException, Get, Request, UseGuards } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { DriverRegistrationDto, LoginDto, PassengerRegistrationDto, RefreshTokenDto } from './dto/auth.dto';
@@ -14,6 +15,8 @@ export class AuthController {
   constructor(private authService: AuthService) {}
 
   @Post('login')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   async login(@Body(new LoginDtoPipe()) body: LoginDto) {
     const user = await this.authService.validateUser(body.phone, body.password);
     if (!user) {
@@ -23,16 +26,22 @@ export class AuthController {
   }
 
   @Post('register')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async register(@Body(new DriverRegistrationDtoPipe()) body: DriverRegistrationDto) {
     return this.authService.register(body);
   }
 
   @Post('register/passenger')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async registerPassenger(@Body(new PassengerRegistrationDtoPipe()) body: PassengerRegistrationDto) {
     return this.authService.registerPassenger(body);
   }
 
   @Post('refresh')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   async refresh(@Body(new RefreshTokenDtoPipe()) body: RefreshTokenDto) {
     return this.authService.refresh(body.refreshToken);
   }
