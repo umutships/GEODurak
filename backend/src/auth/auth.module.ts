@@ -9,10 +9,13 @@ import { JwtStrategy } from './jwt.strategy';
 import { DriversModule } from '../drivers/drivers.module';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { PassengerGuard } from './passenger.guard';
+import { jwtIssuer } from '../config/jwt-issuer';
+import { RedisModule } from '../redis/redis.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([User]),
+    RedisModule,
     PassportModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],
@@ -21,7 +24,10 @@ import { PassengerGuard } from './passenger.guard';
         secret: config.getOrThrow<string>('JWT_SECRET'),
         signOptions: {
           expiresIn: '15m',
-          issuer: `geodurak:${config.getOrThrow<string>('DB_NAME')}:jwt-v${config.get<string>('JWT_SECRET_VERSION', '1')}`,
+          issuer: jwtIssuer(
+            config.getOrThrow<string>('DB_NAME'),
+            config.get<string>('JWT_SECRET_VERSION', '1'),
+          ),
         },
       }),
     }),
@@ -29,6 +35,6 @@ import { PassengerGuard } from './passenger.guard';
   ],
   providers: [AuthService, JwtStrategy, PassengerGuard],
   controllers: [AuthController],
-  exports: [AuthService, JwtModule, PassengerGuard],
+  exports: [AuthService, JwtModule, JwtStrategy, PassengerGuard],
 })
 export class AuthModule {}

@@ -1,5 +1,8 @@
 # 🚕 GeoDurak
 
+> **PROPRIETARY SOFTWARE — ALL RIGHTS RESERVED.**
+> Copyright © 2026 Umut Yavuz. No permission to use, copy, modify, distribute, or deploy this project is granted without prior written authorization. Third-party components remain governed by their respective licenses. See [LICENSE](LICENSE). This notice describes legal terms; it is not a technical access-control mechanism.
+
 > **"Sınırın İçinde, Sıranın Başında!"**
 
 GeoDurak, taksi duraklarını konum tabanlı olarak dijitalleştiren bir **durak yönetimi ve taksi çağırma prototipidir**. Sürücüler durak sınırı (geofence) içindeyken sıraya girer, yolcu talepleri sıradaki uygun sürücüye gerçek zamanlı olarak iletilir ve yönetici tüm süreci canlı bir panelden izler.
@@ -99,6 +102,7 @@ Yönetici paneli ─ REST / Socket.IO ──┘       │
 - JWT erişim belirteci kısa ömürlüdür; yenileme belirteçleri **tek kullanımlıktır ve her yenilemede değişir**.
 - Rol kontrolleri (yolcu, sürücü, yönetici) ve sahiplik kontrolleri hem REST hem Socket.IO için geçerlidir. Sürücü olayları, istekteki sürücü kimliğini belirteçteki kimliğe bağlar.
 - Yolcu yalnızca kendi yolculuklarını görebilir. Yolculuk sırasında sürücünün adı, plakası ve canlı konumu paylaşılır, telefon numarası paylaşılmaz.
+- Yönetici tam sürücü konumlarını görür; sürücü istemcileri diğer sürücülerin kesin koordinatlarını, adlarını ve plakalarını almaz.
 - Yakındaki taksiler uç noktası sürücü kimliği döndürmez; konumlar yaklaşık 100 m'ye yuvarlanır.
 - Yeni kayıt olan sürücüler yönetici onaylayana kadar sıraya giremez.
 - Bir yolcunun aynı anda yalnızca bir açık yolculuğu olabilir (veritabanı kısıtı).
@@ -131,8 +135,9 @@ cp backend/.env.example backend/.env     # değerleri doldurun, JWT_SECRET en az
 psql -d VERITABANI_ADI -c 'CREATE EXTENSION IF NOT EXISTS postgis; CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'
 cd backend && npm run migration:run && cd ..
 
-# 5. Redis süre dolumu bildirimleri (sürücü zaman aşımı için gerekli)
-redis-cli config set notify-keyspace-events Ex
+# 5. Harici Redis kullanıyorsanız parola ve süre dolumu bildirimlerini ayarlayın.
+# Docker Compose Redis servisi Ex ayarını kendisi uygular.
+REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli CONFIG SET notify-keyspace-events Ex
 
 # 6. Uygulamaları ayrı terminallerde başlatın
 npm run start:backend      # http://localhost:3000
@@ -140,7 +145,7 @@ npm run start:admin        # http://localhost:5173
 npm run start:mobile       # Expo
 ```
 
-Uygulama rolü süper kullanıcı olmamalıdır; ayrı, yetkisi kısıtlı bir veritabanı kullanıcısı kullanın. Ayrıntılar için [backend/MIGRATIONS.md](backend/MIGRATIONS.md) dosyasına bakın.
+Geliştirme ortamı mevcut yerel PostgreSQL hesabınızı kullanabilir. Üretimde backend yalnızca `geodurak_app` rolünü, migration komutu ise ayrı `geodurak_migrator` rolünü kullanır; bootstrap yöneticisinin kimlik bilgileri backend'e verilmez. Ayrıntılar için [backend/MIGRATIONS.md](backend/MIGRATIONS.md) dosyasına bakın.
 
 ## Demo ortamı
 
@@ -158,7 +163,7 @@ DOTENV_CONFIG_PATH=.env.demo npm run seed:demo
 3. Backend'i demo ayarlarıyla başlatın:
 
 ```bash
-redis-cli config set notify-keyspace-events Ex
+REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli CONFIG SET notify-keyspace-events Ex
 ENV_FILE=.env.demo npm run start:dev
 ```
 
@@ -185,12 +190,16 @@ EXPO_PUBLIC_DEMO_MODE=true EXPO_PUBLIC_API_URL=http://localhost:3000 npx expo st
 
 | Değişken | Nerede | Amaç |
 | --- | --- | --- |
-| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_NAME` | backend | PostgreSQL bağlantısı |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_NAME` | backend | PostgreSQL bağlantısı; üretimde `DB_USER=geodurak_app` |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD` | production Compose | Yalnızca PostgreSQL bootstrap yöneticisi; backend'e aktarılmaz |
+| `DB_MIGRATION_USER`, `DB_MIGRATION_PASS` | production Compose | Ayrı migration rolü; yalnızca migration servisine aktarılır |
 | `DB_SYNC` | backend | `false` kalmalı; şema migration ile yönetilir |
 | `JWT_SECRET` | backend | İmza anahtarı, en az 32 karakter rastgele değer |
 | `JWT_SECRET_VERSION` | backend | JWT anahtarı değiştiğinde artırılmalı; eski erişim/yenileme tokenları geçersiz olur |
 | `REDIS_URL` veya `REDIS_HOST`, `REDIS_PORT`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_DB` | backend | Redis bağlantısı |
 | `PORT`, `CORS_ORIGIN` | backend | HTTP portu ve izin verilen tarayıcı kaynağı |
+| `TRUST_PROXY` | production Compose | Express'in güvendiği tek Caddy IPv4 adresi |
+| `DEV_GEOFENCE_ENABLED`, `DEV_GEOFENCE_TOKEN` | backend | Yalnızca token korumalı yerel mock-location endpoint'i |
 | `DEMO_MODE`, `DEMO_ADMIN_PASSWORD`, `DEMO_DRIVER_PASSWORD` | backend | Yalnızca yerel demo tohum verisi için |
 | `GEOCODER_URL` | backend | İsteğe bağlı: kendi Nominatim adresiniz veya `off` |
 | `ENV_FILE` | backend | Varsayılan `.env` yerine başka dosya (ör. `.env.demo`) |
@@ -214,23 +223,50 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 `Caddyfile` HTTPS sertifikasını otomatik alır ve `backend:3000` servisine ters vekil yapar. PostgreSQL ve Redis yalnızca Compose network'ünde kalır; backend de doğrudan host portuyla yayınlanmaz. Mobil istemciler `https://${DOMAIN}` adresini `EXPO_PUBLIC_API_URL` olarak kullanmalıdır.
 
+Backend, Express `trust proxy` ayarını yalnızca Caddy'nin proxy ağı üzerindeki `172.28.0.2` adresine sınırlar. Caddy'nin upstream'e ilettiği `X-Forwarded-For` değerleri kullanılır; diğer adreslerden gelen başlıklar Express tarafından güvenilir sayılmaz. Geliştirmede `TRUST_PROXY` ayarlanmamıştır, dolayısıyla localhost IP davranışı değişmez.
+
+İlk üretim kurulumu için `.env` içindeki her parola/anahtarı benzersiz bir değerle değiştirin. Örneğin `openssl rand -hex 32` ayrı bir terminalde değer üretmek için kullanılabilir; değeri sohbete veya depoya eklemeyin. Production başlangıcında placeholder DB/Redis parolaları ve zayıf JWT anahtarları reddedilir.
+
+Önce boş bir PostgreSQL volume'ü ile ilk kurulum başlatılırsa `deployment/postgres/10-create-roles.sh` bootstrap superuser tarafından yalnızca yeni volume initialize edilirken çalışır. `geodurak_app` için şema kullanımı, tablo CRUD ve sequence kullanım izinleri; `geodurak_migrator` için şema sahipliği ve migration nesneleri için default grant'ler oluşturulur. Backend'e yalnızca app parolası verilir. Redis yalnızca parola ile açılır ve `notify-keyspace-events Ex` production Compose komutunda etkinleştirilir.
+
+Üretimde migration ve servisleri ayrı adımlarda başlatın:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d db redis
+docker compose -f docker-compose.prod.yml --profile migration run --rm migration
+docker compose -f docker-compose.prod.yml up -d --build backend proxy
+```
+
+Mevcut PostgreSQL volume'lerinde init script otomatik çalışmaz ve veritabanı verilerini/rollerini değiştirmez. Önce yedek alın; bootstrap hesabıyla yeni app/migration rollerini oluşturup parolalarını atayın, sonra `deployment/postgres/transfer-existing-schema-ownership.sql` dosyasını hedef veritabanı adına göre inceleyip düzenleyerek çalıştırın. Bu açık adım mevcut `public` tablolarının, sequence'lerin ve enum tiplerinin migration rolüne sahipliğini aktarır; hiçbir kullanıcıyı veya satırı silmez. Önce `\du` ve mevcut nesne sahiplerini inceleyin; hazır `geodurak_app` veya `geodurak_migrator` rolünü otomatik silmeyin/yeniden oluşturmayın.
+
 Production PostgreSQL yedeğini migration veya sır rotasyonundan önce alın:
 
 ```bash
-POSTGRES_USER=geodurak DB_NAME=geodurak_db ./scripts/backup-production.sh
+POSTGRES_USER=geodurak_bootstrap DB_NAME=geodurak_db ./scripts/backup-production.sh
 ```
+
+Yedek dosyası özel erişimle saklanır. Geri yüklemeyi mevcut veritabanının üzerine yazmadan ayrı bir test veritabanında doğrulayın:
+
+```bash
+docker exec geodurak_db_prod createdb -U "$POSTGRES_USER" geodurak_restore_check
+docker exec geodurak_db_prod psql -U "$POSTGRES_USER" -d geodurak_restore_check \
+  -c 'CREATE EXTENSION IF NOT EXISTS postgis; CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'
+docker exec -i geodurak_db_prod pg_restore -U "$POSTGRES_USER" \
+  -d geodurak_restore_check --no-owner < ./backups/geodurak-BACKUP_TIMESTAMP.dump
+```
+
+Restore doğrulaması başarılı olmadan asıl database'i değiştirmeyin. Uygulama kesintisi ve cutover planını ayrıca onaylayın.
 
 ### Sır rotasyonu
 
-JWT anahtarını veya oturumları iptal ederken yeni bir `JWT_SECRET` oluşturun, `JWT_SECRET_VERSION` değerini artırın ve uygulamayı yeniden başlatın. Etkilenen kullanıcılar tekrar giriş yapmak zorunda kalır.
+JWT anahtarını döndürürken yeni bir `JWT_SECRET` oluşturun, `JWT_SECRET_VERSION` değerini artırın ve backend'i yeniden başlatın. Issuer sürümü eski erişim/yenileme tokenlarını geçersiz kılar; tüm kullanıcılar tekrar giriş yapar. Logout, refresh token'ı veritabanından siler, token sürümünü artırır ve açık WebSocket oturumlarını Redis bildirimiyle kapatır.
 
-DB parolasını PostgreSQL kullanıcı hesabında önce değiştirin; ardından `DB_PASS` ve Compose ortam değerini güncelleyin. Eski `umut`, `durak123`, `super-secret-key` ve `super-secret-geodurak-key` değerleri üretimde açıkça reddedilir.
+DB parolasını ilgili sınırlı PostgreSQL rolünde önce değiştirin; ardından `DB_PASS` değerini güncelleyip backend'i yeniden oluşturun. Bootstrap parolasını uygulama bağlantısı için kullanmayın. Redis parolası rotasyonunda Redis sunucusu ve backend Compose ortam değerlerini aynı bakım penceresinde güncelleyin. Eski `umut`, `durak123`, `super-secret-key` ve `super-secret-geodurak-key` değerleri üretimde açıkça reddedilir.
 
-Oturumları veritabanında hemen iptal etmek için `1796605600000-RevokeLegacySessions` migration'ını çalıştırın:
+Yeni session state migration'ı `1796605700000-UserSessionState` mevcut hesapları aktif/version 1 olarak bırakır; migration'dan sonra logout, refresh token'ı siler ve access token sürümünü artırarak eski access token'ları da geçersiz kılar. Eski formatlı JWT'ler yeni token-version kontrolünü geçemez; rollout sırasında kullanıcıların yeniden giriş yapması gerekir. Ayrıntı için [backend/MIGRATIONS.md](backend/MIGRATIONS.md):
 
 ```bash
-cd backend
-npm run migration:run
+docker compose -f docker-compose.prod.yml --profile migration run --rm migration
 ```
 
 ## Testler

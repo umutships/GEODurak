@@ -1,5 +1,7 @@
 # GeoDurak: yönetici paneli
 
+> **Proprietary project code. Copyright © 2026 Umut Yavuz. All rights reserved.** Use of GeoDurak-owned materials requires prior written authorization. Third-party dependencies remain subject to their own licenses. See [the repository license](../LICENSE). This notice is not technical access control.
+
 React ve Vite ile yazılmış yönetici arayüzü: dashboard, canlı sıra, yolculuk takibi, durak yönetimi, sürücü onayı ve canlı harita.
 
 ```bash

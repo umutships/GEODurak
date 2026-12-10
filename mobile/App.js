@@ -6,7 +6,7 @@ import RegisterScreen from './screens/RegisterScreen';
 import DriverScreen from './screens/DriverScreen';
 import AdminScreen from './screens/AdminScreen';
 import PassengerScreen from './screens/PassengerScreen';
-import { refreshSession, saveTokens, clearTokens, onSessionExpired } from './src/services/session';
+import { refreshSession, saveTokens, logoutSession, onSessionExpired } from './src/services/session';
 
 export default function App() {
   const [user, setUser] = useState(null); // { role, accessToken }
@@ -36,9 +36,14 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await clearTokens();
-    setUser(null);
-    setAuthView('login');
+    try {
+      await logoutSession();
+    } catch (error) {
+      console.warn('Backend logout failed; local tokens were cleared.', error);
+    } finally {
+      setUser(null);
+      setAuthView('login');
+    }
   };
 
   if (authLoading) {

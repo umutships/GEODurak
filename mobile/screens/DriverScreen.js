@@ -262,8 +262,8 @@ export default function DriverScreen({ onLogout, userId }) {
           <View key={driverId} style={[styles.queueItem, driverId === userId && styles.queueItemSelf]}>
             <Text style={styles.queueNum}>{i + 1}</Text>
             <View>
-              <Text style={styles.queueName}>{d?.name || 'Bilinmiyor'}</Text>
-              <Text style={styles.queuePlate}>{d?.licensePlate || ''}</Text>
+              <Text style={styles.queueName}>{driverId === userId ? 'Siz' : 'Sürücü'}</Text>
+              <Text style={styles.queuePlate}>{d?.status ? STATUS_LABELS[d.status] : ''}</Text>
             </View>
           </View>
         );
@@ -293,7 +293,7 @@ export default function DriverScreen({ onLogout, userId }) {
         {visibleStations.map(s => (
           <Marker key={`st-${s.id}`} coordinate={{ latitude: s.latitude, longitude: s.longitude }} pinColor="blue" title={s.name} description="Taksi Durağı" />
         ))}
-        {allDrivers.map((d) => (
+        {allDrivers.filter((d) => d.latitude != null && d.longitude != null).map((d) => (
           <Marker key={d.id} coordinate={{ latitude: d.latitude, longitude: d.longitude }} pinColor={queue.includes(d.id)?'#14285A':STATUS_COLORS[d.status]||'#9E9E9E'} title={d.name} description={`${STATUS_LABELS[d.status]} | ${d.licensePlate}`} />
         ))}
       </MapView>

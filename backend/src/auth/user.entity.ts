@@ -30,6 +30,12 @@ export class User {
   @Column({ type: 'varchar', nullable: true })
   refreshToken: string | null;
 
+  @Column({ type: 'integer', default: 1 })
+  tokenVersion: number;
+
+  @Column({ type: 'boolean', default: true })
+  isActive: boolean;
+
   @CreateDateColumn()
   createdAt: Date;
 

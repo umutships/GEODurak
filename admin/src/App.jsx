@@ -3,7 +3,7 @@ import { io } from 'socket.io-client';
 import Login from './Login';
 import LiveMap from './LiveMap';
 import './index.css';
-import { API, authFetch, clearTokens, refreshSession } from './api';
+import { API, authFetch, logoutSession, refreshSession } from './api';
 
 const TRIP_LABELS = { pending: 'Bekliyor', assigned: 'Atandı', accepted: 'Kabul edildi', in_progress: 'Yolda', completed: 'Tamamlandı', cancelled: 'İptal' };
 
@@ -46,10 +46,15 @@ function App() {
     setUser({ role: data.role });
   };
 
-  const handleLogout = () => {
-    clearTokens();
-    setUser(null);
-    if (socket) socket.disconnect();
+  const handleLogout = async () => {
+    try {
+      await logoutSession();
+    } catch (error) {
+      console.warn('Backend logout failed; local tokens were cleared.', error);
+    } finally {
+      setUser(null);
+      if (socket) socket.disconnect();
+    }
   };
 
   useEffect(() => {

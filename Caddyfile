@@ -6,5 +6,7 @@
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	}
 
-	reverse_proxy backend:3000
+	reverse_proxy backend:3000 {
+		header_up X-Forwarded-For {remote_host}
+	}
 }

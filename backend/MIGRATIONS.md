@@ -2,6 +2,26 @@
 
 The application does not run migrations automatically and its production TypeORM configuration keeps `synchronize` disabled. Run migrations as an explicit deployment step from `backend/` after taking a database backup.
 
+## Production PostgreSQL roles
+
+Use three separate roles:
+
+- `geodurak_bootstrap` is the PostgreSQL image's initial administrator. Keep its credentials in the deployment environment only; never pass them to the backend.
+- `geodurak_app` is the backend login. It receives `CONNECT`, schema `USAGE`, table `SELECT/INSERT/UPDATE/DELETE`, and sequence `USAGE/SELECT/UPDATE` privileges, without schema creation or superuser privileges.
+- `geodurak_migrator` is the deployment migration login and owns the application schema. Default privileges grant the application role access to tables and sequences created by migrations.
+
+On a new production data volume, Compose runs `deployment/postgres/10-create-roles.sh` during PostgreSQL initialization. The official image skips all initialization scripts when its data directory already exists. On an existing volume, this project does not automatically create, delete, or change roles or data: back up first, create/check the two restricted roles explicitly, then inspect and run `deployment/postgres/transfer-existing-schema-ownership.sql` as the database administrator after setting its database name. This changes ownership of existing application tables, sequences, and enum types so the migration login can alter them; it does not delete rows or users. Do not run that ownership transfer without reviewing current owners and the backup.
+
+In production, the backend requires `DB_USER=geodurak_app` and `DB_SYNC=false`. The deployment-only `migration` Compose profile receives `DB_MIGRATION_USER`/`DB_MIGRATION_PASS`, never the bootstrap password. Its production command runs compiled JavaScript, so it does not need TypeScript development dependencies in the production image:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d db redis
+docker compose -f docker-compose.prod.yml --profile migration run --rm migration
+docker compose -f docker-compose.prod.yml up -d --build backend proxy
+```
+
+Back up and verify restores before migrations. Never run these commands against a real production database without the deployment owner's approval.
+
 ## One-time database preparation
 
 The initial schema uses PostGIS geometry types and the `uuid_generate_v4()` function. A database administrator must install these extensions in the target database once before running the migrations. The application role does not need superuser privileges or permission to create extensions. Connect `psql` as a database administrator and run this command, substituting the intended database name:
@@ -54,5 +74,6 @@ The down migration refuses to remove the passenger role while passenger accounts
 
 - `1796605400000-TripInProgressStatus`: adds the `in_progress` trip status and a nullable `startedAt` column, and rebuilds the one-active-trip-per-passenger index to use `status NOT IN ('completed', 'cancelled')`. PostgreSQL cannot use a new enum value in the transaction that adds it, so this migration is written to account for that.
 - `1796605500000-DriverApproval`: adds `drivers."isApproved"` (default `true`, so existing drivers stay approved). Newly registered drivers start unapproved until an administrator approves them. The down migration refuses to run while unapproved drivers exist.
+- `1796605700000-UserSessionState`: adds an account-active flag and per-user token version. Existing accounts default to active/version 1. Logout increments the version to revoke access tokens and clears refresh credentials. The down migration refuses to discard disabled-account or revocation state.
 
 Back up the database before applying them, as with any migration.

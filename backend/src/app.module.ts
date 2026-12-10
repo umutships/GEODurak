@@ -17,6 +17,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { validateEnvironment } from './config/environment';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { DevGeofenceModule } from './geofence/dev.geofence.module';
+import { shouldEnableDevGeofence } from './config/dev-geofence';
 
 @Module({
   imports: [
@@ -36,7 +37,9 @@ import { DevGeofenceModule } from './geofence/dev.geofence.module';
         password: configService.getOrThrow<string>('DB_PASS'),
         database: configService.getOrThrow<string>('DB_NAME'),
         entities: [__dirname + '/**/*.entity{.ts,.js}'],
-        synchronize: configService.get<string>('DB_SYNC', 'false') === 'true' && configService.get<string>('NODE_ENV') !== 'production',
+        synchronize:
+          configService.get<string>('DB_SYNC', 'false') === 'true' &&
+          configService.get<string>('NODE_ENV') !== 'production',
       }),
       inject: [ConfigService],
     }),
@@ -51,9 +54,7 @@ import { DevGeofenceModule } from './geofence/dev.geofence.module';
     AuthModule,
     PassengerTripsModule,
     GeocodeModule,
-    ...(process.env.NODE_ENV !== 'production' && process.env.TEST_MODE === 'true'
-      ? [DevGeofenceModule]
-      : []),
+    ...(shouldEnableDevGeofence() ? [DevGeofenceModule] : []),
   ],
   controllers: [AppController],
   providers: [AppService],

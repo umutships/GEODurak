@@ -2,6 +2,7 @@
   "name": "geodurak",
   "version": "1.0.0",
   "description": "GeoDurak - Akıllı Taksi Durağı Yönetim Sistemi",
+  "license": "UNLICENSED",
   "scripts": {
     "start": "concurrently --kill-others-on-fail --names \"BACKEND,ADMIN,MOBILE\" --prefix-colors \"blue,green,yellow\" \"npm run start:backend\" \"npm run start:admin\" \"npm run start:mobile\"",
     "start:backend": "cd backend && npm run start:dev",

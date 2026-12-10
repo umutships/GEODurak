@@ -14,6 +14,17 @@ export const saveTokens = async (data) => {
 
 export const clearTokens = () => AsyncStorage.multiRemove(['accessToken', 'refreshToken']);
 
+export async function logoutSession() {
+  try {
+    const res = await authFetch('/auth/logout', { method: 'POST' });
+    if (!res.ok && res.status !== 401) {
+      throw new Error(`Backend logout failed (${res.status}).`);
+    }
+  } finally {
+    await clearTokens();
+  }
+}
+
 // Refresh tokens are single-use, so concurrent callers share one request.
 export function refreshSession() {
   if (!refreshing) {
